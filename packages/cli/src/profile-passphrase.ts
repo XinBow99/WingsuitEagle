@@ -17,11 +17,17 @@ export async function readPassphraseFile(path: string, cwd: string): Promise<str
 	try {
 		text = await readFile(resolve(cwd, path), "utf8");
 	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EISDIR") {
+			throw new UsageError(`The passphrase file is a directory: ${path}`, {
+				hint: "Docker creates an empty directory when a mounted file does not exist yet. Remove that directory on the host, write the passphrase file, and start the container again.",
+			});
+		}
 		throw new UsageError(
 			`Cannot read the passphrase file ${path}: ${(error as Error).message ?? String(error)}`,
 		);
 	}
-	const value = text.replace(/\r?\n$/, "");
+	// PowerShell 5.1 and some editors add a byte order mark; it is never part of the passphrase.
+	const value = (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r?\n$/, "");
 	if (!value) throw new UsageError(`The passphrase file is empty: ${path}`);
 	return value;
 }
@@ -38,18 +44,27 @@ export async function configuredPassphrase(context: CommandContext): Promise<str
 }
 
 /**
- * Open the active profile. An encrypted one is unlocked with the configured
- * passphrase, or else asked for in a terminal (three tries).
+ * Open the active profile. An encrypted one is unlocked with `passphrase`
+ * when given (nothing else is tried), else with the configured passphrase,
+ * else by asking in a terminal (three tries).
  */
 export async function openProfileStore(
 	context: CommandContext,
-	options: { create?: boolean } = {},
+	options: { create?: boolean; passphrase?: string } = {},
 ): Promise<ProfileStore> {
+	const { passphrase: given, ...open } = options;
+	if (given !== undefined) {
+		return await ProfileStore.open(context.settings.profile.path, {
+			...open,
+			name: context.settings.profile.name,
+			passphrase: async () => given,
+		});
+	}
 	let prompted = 0;
 	for (;;) {
 		try {
 			return await ProfileStore.open(context.settings.profile.path, {
-				...options,
+				...open,
 				name: context.settings.profile.name,
 				async passphrase(profile) {
 					const given = await configuredPassphrase(context);

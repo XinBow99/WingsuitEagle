@@ -53,47 +53,78 @@ fork，函式庫、CLI 和終端機版（TUI）都還在裡面。
 - **前端**：`packages/cli/web/`，純 HTML/CSS/JS，不需要打包工具；畫面上的所有
   文字都用 `textContent` 寫入。
 
-## 快速開始（PowerShell）
+## 快速開始
 
-需要 Node.js 22.18 以上（或 24.11 以上）和 pnpm。
+有兩種跑法，選一種就好。指令都是 PowerShell，請在 repo 根目錄執行。
+
+|              | 不用 Docker                          | Docker                                         |
+| ------------ | ------------------------------------ | ---------------------------------------------- |
+| 需要安裝     | Node.js 22.18+（或 24.11+）、pnpm    | Docker Desktop                                 |
+| 登入資料存在 | `%USERPROFILE%\.linejs\default.json` | volume `linejs-data` 裡的 `/data/default.json` |
+| profile 密碼 | 啟動時在終端機輸入                   | 唯讀掛載的密碼檔                               |
+| 適合         | 自己電腦上用、開發                   | 放在伺服器或 NAS 上長期跑                      |
+
+### 方式一：不用 Docker
 
 ```powershell
+# 1. 安裝依賴（第一次）
 pnpm install
-pnpm line auth login        # 第一次使用：掃 QR code 登入 LINE
-pnpm line serve             # 打開終端機印出的 http://127.0.0.1:8787/#token=… 網址
+
+# 2. 登入 LINE（第一次）：先設定 profile 密碼，再用手機 LINE 掃 QR code
+pnpm line auth login
+#    已經有舊的明文 profile 的話，改成執行：pnpm line auth encrypt
+
+# 3. 啟動：會詢問 profile 密碼，然後印出 http://127.0.0.1:8787/#token=… 網址
+pnpm line serve
 ```
 
-- token 放在網址的 `#` 後面，瀏覽器不會把它送到伺服器；頁面讀到後會立刻把它從
-  網址列清掉。
+- 網址裡的 token 放在 `#` 後面，瀏覽器不會把它送到伺服器；頁面讀到後會立刻把它
+  從網址列清掉。
 - 想自己決定 token：`$env:LINEJS_WEB_TOKEN = "至少12個字元"`。設定之後終端機
   不會印出 token，開啟頁面時手動輸入就好。
+- 不想每次輸入 profile 密碼，可以把它放在 `.linejs` 以外的檔案：
+  `$env:LINEJS_PROFILE_PASSPHRASE_FILE = "$HOME\.linejs-secret\profile-passphrase"`。
 
-### 從手機或其他電腦連線（HTTPS）
+**從手機或其他電腦連線**：先[產生 HTTPS 憑證](#產生-https-憑證)，再執行：
 
 ```powershell
-# 產生自簽憑證（openssl 用 Git for Windows 內建的就行）
-New-Item -ItemType Directory -Force certs | Out-Null
-& "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey ec `
-  -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 `
-  -subj "/CN=localhost" -keyout certs\key.pem -out certs\cert.pem
-
 pnpm line serve --host 0.0.0.0 --tls-cert certs\cert.pem --tls-key certs\key.pem
 ```
 
-`certs/` 已經在 `.gitignore` 裡，私鑰不會被提交。想讓手機信任憑證、不跳警告，
-可以改用 [mkcert](https://github.com/FiloSottile/mkcert) 產生。
-
-### Docker
+### 方式二：Docker
 
 ```powershell
+# 1. 建立 image（第一次，或程式更新後）
 docker build -t wingsuiteagle .
-docker run --rm -it -v linejs-data:/data wingsuiteagle auth login    # 第一次登入，會要你設定 profile 密碼
 
-# 把 profile 密碼放在 volume 以外的檔案，唯讀掛進容器
+# 2. 登入 LINE（第一次）：-it 讓你能設定 profile 密碼、看到 QR code
+docker run --rm -it -v linejs-data:/data wingsuiteagle auth login
+#    volume 裡已經有舊的明文 profile 的話，改成執行：
+#    docker run --rm -it -v linejs-data:/data wingsuiteagle auth encrypt
+
+# 3. 把 profile 密碼存成檔案（放在 volume 以外，不會被提交）
 New-Item -ItemType Directory -Force secrets | Out-Null
 Set-Content -NoNewline secrets\profile-passphrase "你的profile密碼"
+#    確認它是「檔案」再啟動：掛載的檔案不存在時，Docker 會自動建一個同名的空資料夾
+Test-Path secrets\profile-passphrase -PathType Leaf    # 必須印出 True
 
-docker run -d --name wingsuiteagle -p 8787:8787 -v linejs-data:/data `
+# 4. 啟動（只給這台電腦用）
+docker run -d --name wingsuiteagle --restart unless-stopped `
+  -p 127.0.0.1:8787:8787 -v linejs-data:/data `
+  -v "${PWD}\secrets\profile-passphrase:/run/secrets/profile-passphrase:ro" `
+  -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase `
+  -e LINEJS_WEB_TOKEN=請改成你自己的token `
+  wingsuiteagle serve --host 0.0.0.0
+
+# 5. 打開 http://localhost:8787/ ，輸入上面的 LINEJS_WEB_TOKEN
+docker logs wingsuiteagle
+```
+
+**從手機或其他電腦連線**：先[產生 HTTPS 憑證](#產生-https-憑證)，第 4 步改成：
+
+```powershell
+docker run -d --name wingsuiteagle --restart unless-stopped `
+  -p 8787:8787 -v linejs-data:/data `
   -v "${PWD}\certs:/certs:ro" `
   -v "${PWD}\secrets\profile-passphrase:/run/secrets/profile-passphrase:ro" `
   -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase `
@@ -101,8 +132,32 @@ docker run -d --name wingsuiteagle -p 8787:8787 -v linejs-data:/data `
   wingsuiteagle serve --host 0.0.0.0 --tls-cert /certs/cert.pem --tls-key /certs/key.pem
 ```
 
-登入資料（auth token、E2EE 金鑰）存在 `linejs-data` 這個 volume 裡，而且是加密的，
-詳見 [Profile 加密](#profile-加密)。`secrets/` 已經在 `.gitignore` 裡。
+**更新或重啟**：
+
+```powershell
+git pull
+docker build -t wingsuiteagle .
+docker rm -f wingsuiteagle     # 再執行一次第 4 步
+```
+
+- 登入資料（auth token、E2EE 金鑰）加密存在 `linejs-data` volume 裡，詳見
+  [Profile 加密](#profile-加密)。刪掉容器不會影響它；`docker volume rm linejs-data`
+  才會刪掉登入資料。
+- `secrets/` 和 `certs/` 都在 `.gitignore` 裡。密碼檔請用 ASCII 或 UTF-8；開頭的
+  BOM 和結尾的換行會被忽略。
+
+### 產生 HTTPS 憑證
+
+```powershell
+# openssl 用 Git for Windows 內建的就行
+New-Item -ItemType Directory -Force certs | Out-Null
+& "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey ec `
+  -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 `
+  -subj "/CN=localhost" -keyout certs\key.pem -out certs\cert.pem
+```
+
+自簽憑證會讓瀏覽器跳警告。想讓手機信任、不跳警告，可以改用
+[mkcert](https://github.com/FiloSottile/mkcert) 產生。
 
 ### 常用參數
 
@@ -171,13 +226,14 @@ docker run --rm -it -v linejs-data:/data wingsuiteagle auth encrypt
 
 ## 疑難排解
 
-| 現象                                                   | 原因與處理                                                                                          |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| `status=404 method=getAllChatMids` / `getMessageBoxes` | LEGY 加密閘道拒絕了這個帳號。新版在 auto 模式下會自動改走一般端點；舊版請加 `--no-legy-encrypted`。 |
-| 登入頁顯示「the browser only allows that on HTTPS」    | 你用純 HTTP 從其他裝置連線。請加 `--tls-cert`/`--tls-key`，或使用 `--no-app-encryption`。           |
-| 重啟後要重新輸入 token                                 | 正常現象：後端的 session 只存在記憶體裡。                                                           |
-| `PROFILE_LOCKED`：Profile is encrypted                 | profile 已加密但沒拿到密碼。請用 `--passphrase-file`、環境變數，或用 `-it` 在終端機輸入。           |
-| 自己傳的圖片沒有馬上出現在對話裡                       | 要等 LINE 把訊息同步回來才會顯示。                                                                  |
+| 現象                                                   | 原因與處理                                                                                                                       |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `status=404 method=getAllChatMids` / `getMessageBoxes` | LEGY 加密閘道拒絕了這個帳號。新版在 auto 模式下會自動改走一般端點；舊版請加 `--no-legy-encrypted`。                              |
+| 登入頁顯示「the browser only allows that on HTTPS」    | 你用純 HTTP 從其他裝置連線。請加 `--tls-cert`/`--tls-key`，或使用 `--no-app-encryption`。                                        |
+| 重啟後要重新輸入 token                                 | 正常現象：後端的 session 只存在記憶體裡。                                                                                        |
+| `The passphrase file is a directory` / `EISDIR`        | 啟動容器時密碼檔還不存在，Docker 自動建了同名的空資料夾。刪掉 `secrets\profile-passphrase` 資料夾、寫好密碼檔後再 `docker run`。 |
+| `PROFILE_LOCKED`：Profile is encrypted                 | profile 已加密但沒拿到密碼。請用 `--passphrase-file`、環境變數，或用 `-it` 在終端機輸入。                                        |
+| 自己傳的圖片沒有馬上出現在對話裡                       | 要等 LINE 把訊息同步回來才會顯示。                                                                                               |
 
 ## 不想要後端？請 Claude 協助
 

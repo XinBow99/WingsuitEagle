@@ -334,6 +334,16 @@ label.icon-button:focus-within {
 	text-transform: uppercase;
 }
 
+.signin-unlock:not([hidden]) {
+	display: grid;
+	gap: 0.75rem;
+}
+
+.signin-hint {
+	margin: 0;
+	font-size: 0.85rem;
+}
+
 .signin-error {
 	min-block-size: 1.2em;
 	color: var(--danger) !important;

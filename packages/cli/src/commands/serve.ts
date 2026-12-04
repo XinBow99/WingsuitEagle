@@ -1,8 +1,15 @@
 import { readFile } from "node:fs/promises";
 import type { CommandSpec } from "../command.ts";
 import { CliError, errorMessage, UsageError } from "../errors.ts";
-import { generateToken, loadWebAssets, WebServer } from "../server/web-server.ts";
-import { withClient } from "../session.ts";
+import { PASSPHRASE_ENV, PASSPHRASE_FILE_ENV } from "../profile-passphrase.ts";
+import { inspectProfile } from "../profile-store.ts";
+import {
+	generateToken,
+	loadWebAssets,
+	WebServer,
+	type WebServerOptions,
+} from "../server/web-server.ts";
+import { connect, type ConnectedSession, withClient } from "../session.ts";
 import { ChatService } from "../tui/service.ts";
 import { VERSION } from "../version.ts";
 
@@ -67,6 +74,14 @@ const serveCommand: CommandSpec = {
 				"Encrypt API calls and events inside the page as well (default). Use --no-app-encryption to rely on HTTPS alone.",
 		},
 		{
+			name: "unlock",
+			type: "string",
+			valueName: "mode",
+			choices: ["browser", "startup"],
+			description:
+				"How an encrypted profile is unlocked. browser (the default for encrypted profiles): the server starts locked, every browser sign-in must send the profile passphrase through the encrypted channel, and nothing secret is read from disk or the environment. startup: unlock once when the server starts (--passphrase-file, LINEJS_PROFILE_PASSPHRASE_FILE, LINEJS_PROFILE_PASSPHRASE or a prompt) and sign in with the token alone.",
+		},
+		{
 			name: "square",
 			type: "boolean",
 			description: "Also load OpenChat rooms and receive their messages.",
@@ -124,7 +139,26 @@ const serveCommand: CommandSpec = {
 		const appEncryption = context.getBool("app-encryption", true);
 		const assets = await loadWebAssets();
 
-		return await withClient(context, async (session) => {
+		const header = await inspectProfile(
+			context.settings.profile.path,
+			context.settings.profile.name,
+		);
+		const requested = context.getString("unlock");
+		const unlockMode = requested ?? (header?.encrypted ? "browser" : "startup");
+		if (unlockMode === "browser") {
+			if (!header?.encrypted) {
+				throw new UsageError(
+					"--unlock browser needs an encrypted profile; run `line auth encrypt` first.",
+				);
+			}
+			if (!appEncryption) {
+				throw new UsageError(
+					"Unlocking the profile in the browser needs in-page encryption: drop --no-app-encryption, or pass --unlock startup.",
+				);
+			}
+		}
+
+		const loadService = async (session: ConnectedSession): Promise<ChatService> => {
 			const service = new ChatService(session, {
 				square: context.getBool("square", false),
 				e2ee: context.getBool("e2ee", true),
@@ -132,24 +166,13 @@ const serveCommand: CommandSpec = {
 			});
 			const warnings = await service.load();
 			for (const warning of warnings) context.output.writeErrLine(warning);
+			return service;
+		};
 
-			let server: WebServer;
-			try {
-				server = new WebServer({
-					service,
-					token,
-					historySize,
-					assets,
-					appEncryption,
-					...(tls ? { tls } : {}),
-					version: VERSION,
-				});
-			} catch (error) {
-				throw new CliError(
-					"USAGE",
-					`Cannot use the TLS certificate or key: ${errorMessage(error)}`,
-				);
-			}
+		const serveUntilStopped = async (
+			server: WebServer,
+			profile: "encrypted" | "plain JSON",
+		): Promise<{ ok: true }> => {
 			const address = await server.listen(port, host);
 			const shownHost =
 				host === "0.0.0.0" || host === "::" ? "localhost" : host.includes(":") ? `[${host}]` : host;
@@ -163,14 +186,20 @@ const serveCommand: CommandSpec = {
 					port: address.port,
 					tls: Boolean(tls),
 					appEncryption,
-					profileEncrypted: session.store.encrypted,
+					profileEncrypted: profile === "encrypted",
+					unlock: unlockMode,
 				});
 			} else {
 				context.output.writeErrLine(`WingsuitEagle (LINE web client): ${signIn}`);
 				if (configured) context.output.writeErrLine(`Sign in with the token from ${TOKEN_ENV}.`);
 				context.output.writeErrLine(
-					`Transport: ${tls ? "HTTPS" : "plain HTTP"} · in-page encryption: ${appEncryption ? "on" : "off"} · profile: ${session.store.encrypted ? "encrypted" : "plain JSON"}.`,
+					`Transport: ${tls ? "HTTPS" : "plain HTTP"} · in-page encryption: ${appEncryption ? "on" : "off"} · profile: ${profile}.`,
 				);
+				if (unlockMode === "browser") {
+					context.output.writeErrLine(
+						"The profile is locked. Every browser sign-in asks for its passphrase; the first one also connects to LINE.",
+					);
+				}
 				if (!tls && !isLoopback(host)) {
 					context.output.writeErrLine(
 						appEncryption
@@ -194,7 +223,77 @@ const serveCommand: CommandSpec = {
 			context.output.writeErrLine("Stopping…");
 			await server.close();
 			return { ok: true };
-		});
+		};
+
+		const createServer = (source: Pick<WebServerOptions, "service" | "unlock">): WebServer => {
+			try {
+				return new WebServer({
+					...source,
+					token,
+					historySize,
+					assets,
+					appEncryption,
+					...(tls ? { tls } : {}),
+					version: VERSION,
+				});
+			} catch (error) {
+				throw new CliError(
+					"USAGE",
+					`Cannot use the TLS certificate or key: ${errorMessage(error)}`,
+				);
+			}
+		};
+
+		if (unlockMode !== "browser") {
+			return await withClient(context, async (session) => {
+				const service = await loadService(session);
+				return await serveUntilStopped(
+					createServer({ service }),
+					session.store.encrypted ? "encrypted" : "plain JSON",
+				);
+			});
+		}
+
+		// Browser unlock: nothing secret is read at startup. The first correct
+		// passphrase opens the profile and connects to LINE; later sign-ins are
+		// checked against the unlocked key. Attempts run one at a time.
+		if (
+			context.settings.passphraseFile ||
+			context.settings.env[PASSPHRASE_FILE_ENV] ||
+			context.settings.env[PASSPHRASE_ENV]
+		) {
+			context.output.writeErrLine(
+				`Note: --passphrase-file, ${PASSPHRASE_FILE_ENV} and ${PASSPHRASE_ENV} are ignored; the passphrase is asked in the browser. Remove them (and the file).`,
+			);
+		}
+		let connected: { session: ConnectedSession; service: ChatService } | undefined;
+		let queue: Promise<unknown> = Promise.resolve();
+		const unlock = (passphrase: string): Promise<ChatService> => {
+			const attempt = queue.then(async () => {
+				if (connected) {
+					if (!(await connected.session.store.checkPassphrase(passphrase))) {
+						throw new CliError("PROFILE_LOCKED", "Wrong passphrase");
+					}
+					return connected.service;
+				}
+				const session = await connect(context, { passphrase });
+				try {
+					connected = { session, service: await loadService(session) };
+				} catch (error) {
+					await session.store.flush().catch(() => {});
+					throw error;
+				}
+				context.output.writeErrLine("Profile unlocked from the browser; connected to LINE.");
+				return connected.service;
+			});
+			queue = attempt.catch(() => {});
+			return attempt;
+		};
+		try {
+			return await serveUntilStopped(createServer({ unlock }), "encrypted");
+		} finally {
+			await connected?.session.store.flush();
+		}
 	},
 };
 

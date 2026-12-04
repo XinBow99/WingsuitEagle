@@ -1,6 +1,6 @@
 import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.ts";
@@ -10,6 +10,7 @@ import { listProfiles, ProfileStore } from "../src/profile-store.ts";
 /** Cheap parameters for the store tests; the CLI tests use the real default. */
 const FAST: ScryptParams = { N: 2 ** 10, r: 8, p: 1 };
 const PASSPHRASE = "correct horse battery";
+const BOM = String.fromCharCode(0xfeff);
 
 async function withDir(fn: (dir: string) => Promise<void>): Promise<void> {
 	const dir = await mkdtemp(join(tmpdir(), "linejs-cli-crypto-"));
@@ -170,7 +171,8 @@ test("the CLI encrypts, unlocks from a file or the environment, and deletes with
 		await plain.flush();
 
 		const secretFile = join(dir, "passphrase.txt");
-		await writeFile(secretFile, `${PASSPHRASE}\n`);
+		// As PowerShell 5.1 writes it: a BOM and CRLF, neither part of the passphrase.
+		await writeFile(secretFile, `${BOM}${PASSPHRASE}\r\n`);
 
 		const encrypted = await run(
 			["auth", "encrypt", "--passphrase-file", secretFile, "--json"],
@@ -230,5 +232,19 @@ test("login asks for the passphrase before it contacts LINE", async () => {
 		assert.equal(error.code, "PASSPHRASE_REQUIRED");
 		assert.match(error.details.hint, /--no-encrypt/);
 		await assert.rejects(readFile(join(dir, "default.json")), { code: "ENOENT" });
+	});
+});
+
+test("a passphrase file that Docker turned into a directory gets a clear hint", async () => {
+	await withDir(async (dir) => {
+		await encryptedProfile(join(dir, "default.json"));
+		await mkdir(join(dir, "profile-passphrase"));
+		const result = await run(["auth", "status", "--json"], dir, {
+			LINEJS_PROFILE_PASSPHRASE_FILE: join(dir, "profile-passphrase"),
+		});
+		assert.notEqual(result.exitCode, 0);
+		const error = JSON.parse(result.stderr).error;
+		assert.match(error.message, /is a directory/);
+		assert.match(error.details.hint, /Docker creates an empty directory/);
 	});
 });

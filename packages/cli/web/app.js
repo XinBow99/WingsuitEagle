@@ -46,6 +46,12 @@ const state = {
 	disconnected: false,
 	/** @type {"app" | "none"} What the server asked for in /api/config. */
 	encryption: "none",
+	/**
+	 * "browser": the server's profile is locked and every sign-in must send its
+	 * passphrase. The session key is then never stored, so each visit asks again.
+	 * @type {"browser" | "none"}
+	 */
+	unlock: "none",
 	/** @type {SecureChannel | null} */
 	channel: null,
 };
@@ -61,6 +67,9 @@ const ui = {
 	signin: $("signin"),
 	signinForm: /** @type {HTMLFormElement} */ ($("signin-form")),
 	signinToken: /** @type {HTMLInputElement} */ ($("signin-token")),
+	signinUnlock: $("signin-unlock"),
+	signinPassphrase: /** @type {HTMLInputElement} */ ($("signin-passphrase")),
+	signinSubmit: /** @type {HTMLButtonElement} */ ($("signin-submit")),
 	signinError: $("signin-error"),
 	app: $("app"),
 	meAvatar: $("me-avatar"),
@@ -548,19 +557,37 @@ function showSignIn(message = "") {
 	ui.app.hidden = true;
 	ui.signin.hidden = false;
 	ui.signinError.textContent = message;
-	ui.signinToken.focus();
+	ui.signinPassphrase.value = "";
+	if (state.unlock === "browser" && ui.signinToken.value) ui.signinPassphrase.focus();
+	else ui.signinToken.focus();
 }
 
 /**
  * Start a session. With app encryption the token only feeds the key
  * exchange; it is never sent. Without it, the token is posted once (over
- * HTTPS, ideally) and traded for an HttpOnly cookie.
+ * HTTPS, ideally) and traded for an HttpOnly cookie. When the server's
+ * profile is locked, the passphrase follows through the encrypted channel.
  * @param {string} token
+ * @param {string} [passphrase]
  */
-async function signIn(token) {
+async function signIn(token, passphrase = "") {
 	if (state.encryption === "app") {
 		const key = await handshake(token);
 		state.channel = new SecureChannel(key);
+		if (state.unlock === "browser") {
+			const response = await send("/api/unlock", { method: "POST", json: { passphrase } }).catch(
+				(error) => ({ error }),
+			);
+			if ("error" in response || response.status >= 400) {
+				state.channel = null;
+				await fetch("/api/session", { method: "DELETE", credentials: "same-origin" }).catch(
+					() => {},
+				);
+				throw "error" in response ? response.error : failure(response);
+			}
+			// Not saved: the key dies with this page, so the next visit asks again.
+			return;
+		}
 		// Private windows may refuse IndexedDB; the session then lasts until reload.
 		await saveKey(key).catch(() => {});
 		return;
@@ -572,13 +599,41 @@ async function signIn(token) {
 ui.signinForm.addEventListener("submit", async (event) => {
 	event.preventDefault();
 	ui.signinError.textContent = "";
+	const passphrase = ui.signinPassphrase.value;
+	ui.signinPassphrase.value = "";
+	ui.signinSubmit.disabled = true;
+	// The first unlock also connects to LINE and loads the chats: it takes a moment.
+	ui.signinSubmit.textContent = state.unlock === "browser" ? "Unlocking…" : "Signing in…";
 	try {
-		await signIn(ui.signinToken.value);
+		await signIn(ui.signinToken.value, passphrase);
 		ui.signinToken.value = "";
 		await start();
 	} catch (error) {
 		ui.signinError.textContent = error instanceof Error ? error.message : String(error);
+		if (state.unlock === "browser" && ui.signinToken.value) ui.signinPassphrase.focus();
+	} finally {
+		ui.signinSubmit.disabled = false;
+		ui.signinSubmit.textContent = "Continue";
 	}
+});
+
+// A locked server wants the passphrase on every visit: end the server-side
+// session as the page goes away (reload, close, navigation).
+window.addEventListener("pagehide", () => {
+	if (state.unlock !== "browser" || !state.channel) return;
+	void fetch("/api/session", {
+		method: "DELETE",
+		credentials: "same-origin",
+		keepalive: true,
+	}).catch(() => {});
+});
+window.addEventListener("pageshow", (event) => {
+	// Restored from the back/forward cache after pagehide ended the session:
+	// drop the key and everything decrypted with it, then ask again.
+	if (!event.persisted || state.unlock !== "browser" || !state.channel) return;
+	state.conversations.clear();
+	state.messages.clear();
+	showSignIn("Enter the passphrase again to continue.");
 });
 
 ui.signout.addEventListener("click", async () => {
@@ -1666,6 +1721,9 @@ async function boot() {
 		.then((response) => response.json())
 		.catch(() => ({}));
 	state.encryption = config.encryption === "app" ? "app" : "none";
+	state.unlock = config.unlock === "browser" ? "browser" : "none";
+	ui.signinUnlock.hidden = state.unlock !== "browser";
+	ui.signinPassphrase.required = state.unlock === "browser";
 	if (state.encryption === "app" && !encryptionAvailable()) {
 		// WebCrypto only exists on HTTPS pages and localhost.
 		showSignIn(
@@ -1685,6 +1743,13 @@ async function boot() {
 			"",
 			`${location.pathname}${location.search}`,
 		);
+	}
+	if (state.unlock === "browser") {
+		// Nothing is resumed: a key left over from an earlier mode is dropped too.
+		await forgetKey().catch(() => {});
+		if (token) ui.signinToken.value = token;
+		showSignIn();
+		return;
 	}
 	if (token) {
 		try {

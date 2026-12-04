@@ -130,8 +130,11 @@ function authFailure(error: unknown): CliError {
 }
 
 /** Load the active profile, restore the LINE session, and return a Client. */
-export async function connect(context: CommandContext): Promise<ConnectedSession> {
-	const store = await openProfileStore(context);
+export async function connect(
+	context: CommandContext,
+	options: { passphrase?: string } = {},
+): Promise<ConnectedSession> {
+	const store = await openProfileStore(context, options);
 	if (!store.encrypted && !context.json && !context.settings.mcp) {
 		context.output.writeErrLine(
 			`Note: ${store.path} is not encrypted. Run \`line auth encrypt\` to protect it with a passphrase.`,

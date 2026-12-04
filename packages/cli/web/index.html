@@ -184,8 +184,23 @@
 					required
 					minlength="12"
 				/>
+				<div id="signin-unlock" class="signin-unlock" hidden>
+					<label for="signin-passphrase">Profile passphrase</label>
+					<input
+						id="signin-passphrase"
+						name="passphrase"
+						type="password"
+						autocomplete="off"
+						maxlength="1024"
+						aria-describedby="signin-unlock-hint"
+					/>
+					<p id="signin-unlock-hint" class="signin-hint">
+						Asked every time this page is opened. It only travels inside the encrypted channel and
+						is never stored.
+					</p>
+				</div>
 				<p id="signin-error" class="signin-error" role="alert"></p>
-				<button type="submit" class="pill solid">Continue</button>
+				<button id="signin-submit" type="submit" class="pill solid">Continue</button>
 			</form>
 		</main>
 

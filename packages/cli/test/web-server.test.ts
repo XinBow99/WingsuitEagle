@@ -6,6 +6,7 @@ import { request as httpsRequest } from "node:https";
 import { loadWebAssets, WebServer, type WebServerOptions } from "../src/server/web-server.ts";
 import { handshake, SecureChannel, type Fetcher } from "../web/secure.js";
 import { ALICIA, FAMILY, ME, createFakeSession, waitFor } from "./fake-session.ts";
+import { CliError } from "../src/errors.ts";
 import { selfSignedCertificate } from "./tls-cert.ts";
 
 const TOKEN = "test-token-0123456789";
@@ -125,6 +126,7 @@ test("serves the frontend with a strict CSP and keeps the API behind the token",
 		assert.deepEqual(await jsonOf(await fetch(`${origin}/api/config`)), {
 			encryption: "app",
 			tls: false,
+			unlock: "none",
 		});
 		assert.equal((await fetch(`${origin}/../package.json`)).status, 404);
 		assert.equal((await fetch(`${origin}/app.js`, { method: "POST" })).status, 404);
@@ -651,7 +653,7 @@ test("serves HTTPS with the given certificate", async () => {
 		assert.equal(named.headers["strict-transport-security"], "max-age=86400");
 
 		const config = await httpsCall(`${origin}/api/config`, tls.cert);
-		assert.deepEqual(JSON.parse(config.body), { encryption: "app", tls: true });
+		assert.deepEqual(JSON.parse(config.body), { encryption: "app", tls: true, unlock: "none" });
 		// Over HTTPS a Bearer client (scripts, curl) may use the plain JSON API.
 		const state = await httpsCall(`${origin}/api/state`, tls.cert, {
 			headers: { Authorization: `Bearer ${TOKEN}` },
@@ -696,4 +698,100 @@ test("HTTPS sessions use a Secure __Host- cookie", async () => {
 	} finally {
 		await server.close();
 	}
+});
+
+test("browser unlock: every session must send the profile passphrase first", async () => {
+	const tried: string[] = [];
+	const { session, server, origin } = await startServer({
+		service: undefined,
+		unlock: async (passphrase) => {
+			tried.push(passphrase);
+			if (passphrase !== "the right passphrase") {
+				throw new CliError("PROFILE_LOCKED", "Wrong passphrase");
+			}
+			return session.service;
+		},
+	});
+	const json = (body: unknown) => ({
+		headers: { "Content-Type": "application/json" },
+		body: new TextEncoder().encode(JSON.stringify(body)),
+	});
+	try {
+		assert.equal(server.locked, true);
+		const config = await jsonOf(await fetch(`${origin}/api/config`));
+		assert.equal(config.unlock, "browser");
+
+		const page = browserFetch(origin);
+		const channel = new SecureChannel(await handshake(TOKEN, page.fetcher), page.fetcher);
+		// The token alone opens nothing.
+		assert.equal((await channel.request("GET", "/api/state")).status, 423);
+		const cookie = { Cookie: page.jar.cookie };
+		assert.equal((await fetch(`${origin}/api/session`, { headers: cookie })).status, 401);
+		assert.equal((await fetch(`${origin}/api/events`, { headers: cookie })).status, 401);
+
+		const wrong = await channel.request("POST", "/api/unlock", json({ passphrase: "nope nope" }));
+		assert.equal(wrong.status, 403);
+		assert.equal(server.locked, true);
+
+		const right = await channel.request(
+			"POST",
+			"/api/unlock",
+			json({ passphrase: "the right passphrase" }),
+		);
+		assert.equal(right.status, 204);
+		assert.equal(server.locked, false);
+		assert.ok(
+			!new TextDecoder().decode(page.jar.lastRpcBody).includes("the right passphrase"),
+			"the passphrase only crosses the wire sealed",
+		);
+		assert.equal((await channel.request("GET", "/api/state")).status, 200);
+		assert.equal((await fetch(`${origin}/api/session`, { headers: cookie })).status, 204);
+
+		// A second visit has the token but not the passphrase: still locked for it.
+		const again = browserFetch(origin);
+		const second = new SecureChannel(await handshake(TOKEN, again.fetcher), again.fetcher);
+		assert.equal((await second.request("GET", "/api/state")).status, 423);
+
+		// Bearer clients cannot skip the passphrase.
+		assert.equal(
+			(await fetch(`${origin}/api/state`, { headers: { Authorization: `Bearer ${TOKEN}` } }))
+				.status,
+			401,
+		);
+
+		// Wrong guesses are limited across sessions.
+		for (let index = 0; index < 4; index += 1) {
+			const guess = await second.request(
+				"POST",
+				"/api/unlock",
+				json({ passphrase: `guess-${index}` }),
+			);
+			assert.equal(guess.status, 403);
+		}
+		const blocked = await second.request(
+			"POST",
+			"/api/unlock",
+			json({ passphrase: "the right passphrase" }),
+		);
+		assert.equal(blocked.status, 429);
+		assert.equal(tried.length, 6, "a blocked attempt never reaches the profile");
+	} finally {
+		await server.close();
+	}
+});
+
+test("browser unlock needs app encryption", async () => {
+	const session = createFakeSession();
+	assert.throws(
+		() =>
+			new WebServer({
+				unlock: async () => session.service,
+				token: TOKEN,
+				historySize: 20,
+				assets: new Map(),
+				appEncryption: false,
+				version: "0.0.0",
+			}),
+		/needs app encryption/,
+	);
 });

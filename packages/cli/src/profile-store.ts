@@ -12,6 +12,7 @@ import {
 	type ScryptParams,
 	sealProfile,
 	unsealProfile,
+	verifyProfilePassphrase,
 } from "./profile-crypto.ts";
 
 export type StorageValue = string | number | boolean | null | Record<string, unknown>;
@@ -233,6 +234,12 @@ export class ProfileStore {
 		this.#key = this.#key
 			? await rewrapProfileKey(this.#key, passphrase, this.name, params)
 			: await createProfileKey(passphrase, this.name, params);
+	}
+
+	/** True when `passphrase` unlocks this (encrypted) profile. */
+	async checkPassphrase(passphrase: string): Promise<boolean> {
+		if (!this.#key) return false;
+		return await verifyProfilePassphrase(this.#key, this.name, passphrase);
 	}
 
 	/** Store the profile as plain JSON from the next save on. */

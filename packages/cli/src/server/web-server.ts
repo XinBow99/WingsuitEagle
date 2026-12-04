@@ -61,7 +61,17 @@ export interface WebAsset {
 }
 
 export interface WebServerOptions {
-	service: ChatService;
+	/** The LINE session to serve. Leave it out together with `unlock`. */
+	service?: ChatService;
+	/**
+	 * Unlock the encrypted profile in the browser. Every browser session must
+	 * send the profile passphrase (inside the encrypted channel) before it may
+	 * use the API. The first correct one opens the LINE session: this returns
+	 * the service then, and checks the passphrase again on later calls. It
+	 * throws a PROFILE_LOCKED CliError for a wrong passphrase. Needs app
+	 * encryption, and turns the plain Bearer API off.
+	 */
+	unlock?: (passphrase: string) => Promise<ChatService>;
 	/** Shared secret the browser proves it knows to start a session. */
 	token: string;
 	/** Messages loaded when a chat is first opened. */
@@ -108,6 +118,10 @@ const TEXT_LIMIT = 10_000;
 const MAX_SESSIONS = 64;
 const MAX_PENDING_HANDSHAKES = 32;
 const HANDSHAKE_TTL_MS = 60_000;
+/** Wrong profile passphrases allowed per window, across all sessions. */
+const UNLOCK_FAILURES = 5;
+const UNLOCK_WINDOW_MS = 5 * 60_000;
+const PASSPHRASE_LIMIT = 1024;
 const MID_PATTERN = /^[a-z][0-9A-Za-z_-]{1,80}$/;
 /** Media types a browser may render inline; anything else is a download. */
 const INLINE_MEDIA = new Set([
@@ -184,6 +198,8 @@ interface Session {
 	id: string;
 	/** Present for browser sessions made through the encrypted handshake. */
 	key?: Buffer;
+	/** False until this session sent the profile passphrase (unlock mode only). */
+	unlocked: boolean;
 	replay: ReplayGuard;
 	lastUsed: number;
 }
@@ -336,7 +352,7 @@ function hstsHost(hostHeader: string | undefined): boolean {
  */
 export class WebServer {
 	readonly #options: WebServerOptions;
-	readonly #service: ChatService;
+	#service: ChatService | undefined;
 	readonly #server: Server;
 	readonly #tls: boolean;
 	readonly #appEncryption: boolean;
@@ -349,6 +365,7 @@ export class WebServer {
 	/** Sticker images by URL, oldest first (a small LRU: stickers repeat a lot). */
 	readonly #stickers = new Map<string, Promise<Buffer | undefined>>();
 	#failedLogins: number[] = [];
+	#failedUnlocks: number[] = [];
 	#heartbeat?: NodeJS.Timeout;
 	#stopListening?: () => Promise<void>;
 
@@ -357,6 +374,12 @@ export class WebServer {
 		this.#service = options.service;
 		this.#tls = Boolean(options.tls);
 		this.#appEncryption = options.appEncryption ?? true;
+		if (!options.service && !options.unlock) {
+			throw new Error("WebServer needs a service or an unlock callback.");
+		}
+		if (options.unlock && !this.#appEncryption) {
+			throw new Error("Unlocking the profile in the browser needs app encryption.");
+		}
 		// `__Host-` cookies must be Secure, host-only and Path=/; browsers enforce it.
 		this.#cookie = this.#tls ? "__Host-linejs_session" : "linejs_session";
 		const handler = (req: IncomingMessage, res: ServerResponse) => {
@@ -378,23 +401,24 @@ export class WebServer {
 		return this.#appEncryption;
 	}
 
+	/** True until a browser has unlocked the profile (unlock mode only). */
+	get locked(): boolean {
+		return !this.#service;
+	}
+
+	/** The LINE session; routes only run for unlocked sessions, so it exists then. */
+	get #svc(): ChatService {
+		if (!this.#service) throw new HttpError(423, "Enter the profile passphrase.");
+		return this.#service;
+	}
+
 	get #maxUpload(): number {
 		return this.#options.maxUploadBytes ?? 50 * 1024 * 1024;
 	}
 
 	/** Start listening to LINE and serving HTTP(S). Resolves with the bound address. */
 	async listen(port: number, host: string): Promise<AddressInfo> {
-		this.#stopListening = this.#service.start({
-			onMessage: (incoming) => {
-				this.#broadcast("message", {
-					message: this.#dto(incoming.entry),
-					conversation: conversationDto(incoming.conversation),
-					edited: incoming.edited,
-				});
-			},
-			onCall: () => this.#broadcast("call", {}),
-			onError: (error) => this.#broadcast("notice", { level: "error", text: errorMessage(error) }),
-		});
+		if (this.#service) this.#attach(this.#service);
 		this.#heartbeat = setInterval(() => {
 			for (const stream of this.#streams) stream.res.write(": ping\n\n");
 		}, this.#options.heartbeatMs ?? 25_000);
@@ -407,6 +431,21 @@ export class WebServer {
 			});
 		});
 		return this.#server.address() as AddressInfo;
+	}
+
+	/** Start relaying LINE events from `service` to the browsers. */
+	#attach(service: ChatService): void {
+		this.#stopListening = service.start({
+			onMessage: (incoming) => {
+				this.#broadcast("message", {
+					message: this.#dto(incoming.entry),
+					conversation: conversationDto(incoming.conversation),
+					edited: incoming.edited,
+				});
+			},
+			onCall: () => this.#broadcast("call", {}),
+			onError: (error) => this.#broadcast("notice", { level: "error", text: errorMessage(error) }),
+		});
 	}
 
 	async close(): Promise<void> {
@@ -423,7 +462,7 @@ export class WebServer {
 	// ------------------------------------------------------------ plumbing
 
 	#dto(entry: ChatEntry): MessageDto {
-		return messageDto(entry, (id) => this.#service.entryById(id));
+		return messageDto(entry, (id) => this.#svc.entryById(id));
 	}
 
 	#broadcast(type: string, data: unknown): void {
@@ -522,6 +561,7 @@ export class WebServer {
 		const session: Session = {
 			id: randomBytes(32).toString("base64url"),
 			...(key ? { key } : {}),
+			unlocked: !this.#options.unlock,
 			replay: new ReplayGuard(),
 			lastUsed: Date.now(),
 		};
@@ -597,7 +637,7 @@ export class WebServer {
 
 	#entry(rawRef: string): ChatEntry {
 		const ref = Number(rawRef);
-		const entry = Number.isInteger(ref) ? this.#service.entry(ref) : undefined;
+		const entry = Number.isInteger(ref) ? this.#svc.entry(ref) : undefined;
 		if (!entry) throw new HttpError(404, `Message #${rawRef} is no longer available.`);
 		return entry;
 	}
@@ -630,7 +670,11 @@ export class WebServer {
 			if (path === "/api/config" && req.method === "GET") {
 				this.#write(res, {
 					status: 200,
-					json: { encryption: this.#appEncryption ? "app" : "none", tls: this.#tls },
+					json: {
+						encryption: this.#appEncryption ? "app" : "none",
+						tls: this.#tls,
+						unlock: this.#options.unlock ? "browser" : "none",
+					},
 				});
 				return;
 			}
@@ -644,7 +688,9 @@ export class WebServer {
 			}
 			const session = this.#session(req);
 			if (path === "/api/events" && req.method === "GET") {
-				if (!session && !this.#plainAllowed(req)) throw new HttpError(401, "Sign in first.");
+				if (!session?.unlocked && !this.#plainAllowed(req)) {
+					throw new HttpError(401, "Sign in first.");
+				}
 				this.#openStream(req, res, session?.key ? session : undefined);
 				return;
 			}
@@ -673,6 +719,8 @@ export class WebServer {
 	 * HTTPS, so the token never travels in clear text.
 	 */
 	#plainAllowed(req: IncomingMessage, session = this.#session(req)): boolean {
+		// Unlock mode: only browsers that sent the passphrase get in.
+		if (this.#options.unlock) return false;
 		if (!this.#appEncryption) return Boolean(session) || this.#bearer(req);
 		return this.#tls && this.#bearer(req);
 	}
@@ -695,7 +743,8 @@ export class WebServer {
 		const path = url.pathname;
 
 		if (path === "/api/session" && method === "GET") {
-			return { status: this.#session(req) || this.#bearer(req) ? 204 : 401 };
+			const session = this.#session(req);
+			return { status: session?.unlocked || this.#plainAllowed(req, session) ? 204 : 401 };
 		}
 		if (path === "/api/session" && method === "DELETE") {
 			const id = parseCookies(req.headers.cookie).get(this.#cookie);
@@ -815,16 +864,19 @@ export class WebServer {
 		) {
 			result = { status: 404, json: { error: { message: "Not found." } } };
 		} else {
+			const inner: ApiRequest = {
+				method,
+				url,
+				header: (name) => headers.get(name.toLowerCase()),
+				body: async (limit) => {
+					if (body.length > limit) throw new HttpError(413, "Request body is too large.");
+					return body;
+				},
+			};
 			try {
-				result = await this.#route({
-					method,
-					url,
-					header: (name) => headers.get(name.toLowerCase()),
-					body: async (limit) => {
-						if (body.length > limit) throw new HttpError(413, "Request body is too large.");
-						return body;
-					},
-				});
+				if (url.pathname === "/api/unlock") result = await this.#unlock(session, inner);
+				else if (!session.unlocked) throw new HttpError(423, "Enter the profile passphrase.");
+				else result = await this.#route(inner);
 			} catch (error) {
 				result = { status: statusOf(error), json: { error: { message: errorMessage(error) } } };
 			}
@@ -844,6 +896,42 @@ export class WebServer {
 		res.end(seal(session.key, frame, AAD.response(seq)));
 	}
 
+	/**
+	 * The profile passphrase, sent by one browser session through the sealed
+	 * channel. Wrong guesses are limited across all sessions; each one also
+	 * costs a scrypt run.
+	 */
+	async #unlock(session: Session, request: ApiRequest): Promise<ApiResult> {
+		const unlock = this.#options.unlock;
+		if (!unlock || request.method !== "POST") throw new HttpError(404, "Not found.");
+		const now = Date.now();
+		this.#failedUnlocks = this.#failedUnlocks.filter((at) => now - at < UNLOCK_WINDOW_MS);
+		if (this.#failedUnlocks.length >= UNLOCK_FAILURES) {
+			throw new HttpError(429, "Too many wrong passphrases; wait a few minutes.");
+		}
+		const body = await this.#readJson(request);
+		const passphrase = body.passphrase;
+		if (typeof passphrase !== "string" || !passphrase || passphrase.length > PASSPHRASE_LIMIT) {
+			throw new HttpError(400, "Enter the profile passphrase.");
+		}
+		let service: ChatService;
+		try {
+			service = await unlock(passphrase);
+		} catch (error) {
+			if (error instanceof CliError && error.code === "PROFILE_LOCKED") {
+				this.#failedUnlocks.push(Date.now());
+				throw new HttpError(403, "Wrong profile passphrase.");
+			}
+			throw new HttpError(502, `Could not open the LINE session: ${errorMessage(error)}`);
+		}
+		if (!this.#service) {
+			this.#service = service;
+			this.#attach(service);
+		}
+		session.unlocked = true;
+		return { status: 204 };
+	}
+
 	async #route(request: ApiRequest): Promise<ApiResult> {
 		const { method, url } = request;
 		const parts = url.pathname.slice("/api/".length).split("/");
@@ -851,16 +939,16 @@ export class WebServer {
 		if (parts.length > 3) throw new HttpError(404, "Not found.");
 
 		if (resource === "state" && !id && method === "GET") {
-			const me = this.#service.me;
+			const me = this.#svc.me;
 			return {
 				status: 200,
 				json: {
 					version: this.#options.version,
 					me: { mid: me.mid, displayName: me.displayName },
-					square: this.#service.options.square,
+					square: this.#svc.options.square,
 					reactions: REACTIONS,
 					maxUploadBytes: this.#maxUpload,
-					conversations: this.#service.book.list().map(conversationDto),
+					conversations: this.#svc.book.list().map(conversationDto),
 				},
 			};
 		}
@@ -872,8 +960,8 @@ export class WebServer {
 			if (action === "messages" && method === "POST") return await this.#send(request, mid);
 			if (action === "media" && method === "POST") return await this.#upload(request, mid);
 			if (action === "read" && method === "POST") {
-				await this.#service.markRead(mid);
-				const conversation = this.#service.book.get(mid);
+				await this.#svc.markRead(mid);
+				const conversation = this.#svc.book.get(mid);
 				if (conversation) this.#broadcast("conversation", conversationDto(conversation));
 				return { status: 204 };
 			}
@@ -885,7 +973,7 @@ export class WebServer {
 			if (!action && method === "DELETE") {
 				const entry = this.#entry(id);
 				if (!entry.mine) throw new HttpError(403, "Only your own messages can be unsent.");
-				await this.#service.unsend(entry);
+				await this.#svc.unsend(entry);
 				this.#broadcast("removed", { ref: entry.ref, chatMid: entry.chatMid });
 				return { status: 204 };
 			}
@@ -894,7 +982,7 @@ export class WebServer {
 				const body = await this.#readJson(request);
 				const type = body.type as MessageReactionType;
 				if (!REACTIONS.includes(type)) throw new HttpError(400, "Unknown reaction.");
-				await this.#service.react(entry, type);
+				await this.#svc.react(entry, type);
 				return { status: 204 };
 			}
 			if (action === "media" && method === "GET") {
@@ -917,11 +1005,11 @@ export class WebServer {
 	}
 
 	async #messages(mid: string, refresh: boolean): Promise<ApiResult> {
-		const conversation = await this.#service.conversationFor(mid);
+		const conversation = await this.#svc.conversationFor(mid);
 		if (refresh || !this.#loaded.has(mid)) {
 			let pending = this.#loading.get(mid);
 			if (!pending) {
-				pending = this.#service
+				pending = this.#svc
 					.history(conversation, this.#options.historySize)
 					.then(() => {
 						this.#loaded.add(mid);
@@ -935,7 +1023,7 @@ export class WebServer {
 			status: 200,
 			json: {
 				conversation: conversationDto(conversation),
-				messages: this.#service.messages(mid).map((entry) => this.#dto(entry)),
+				messages: this.#svc.messages(mid).map((entry) => this.#dto(entry)),
 			},
 		};
 	}
@@ -953,8 +1041,8 @@ export class WebServer {
 			}
 			relatedMessageId = target.id;
 		}
-		const entry = await this.#service.sendText(mid, text, relatedMessageId);
-		const conversation = this.#service.book.get(mid);
+		const entry = await this.#svc.sendText(mid, text, relatedMessageId);
+		const conversation = this.#svc.book.get(mid);
 		if (entry && conversation) {
 			// Other open tabs see the message too.
 			this.#broadcast("message", {
@@ -974,9 +1062,9 @@ export class WebServer {
 		const filename = cleanFilename(request.header("x-filename"));
 		const data = await request.body(this.#maxUpload);
 		if (!data.length) throw new HttpError(400, "The file is empty.");
-		const conversation = await this.#service.conversationFor(mid);
+		const conversation = await this.#svc.conversationFor(mid);
 		const blob = new Blob([new Uint8Array(data)], { type: type.split(";")[0]!.trim() });
-		const sent = await this.#service.sendBlob(conversation, blob, filename);
+		const sent = await this.#svc.sendBlob(conversation, blob, filename);
 		return { status: 201, json: sent };
 	}
 
@@ -1037,7 +1125,7 @@ export class WebServer {
 		if (!MEDIA_CONTENT_TYPES.has(entry.contentType)) {
 			throw new HttpError(404, "This message has no media.");
 		}
-		const blob = await this.#service.media(entry);
+		const blob = await this.#svc.media(entry);
 		const reported = (blob.type || "application/octet-stream").split(";")[0]!.trim().toLowerCase();
 		const inline = !download && INLINE_MEDIA.has(reported);
 		const filename = `line-${entry.id ?? entry.ref}.${extensionForMime(reported)}`;

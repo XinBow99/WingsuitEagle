@@ -1,4 +1,10 @@
-import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto";
+import {
+	createCipheriv,
+	createDecipheriv,
+	randomBytes,
+	scrypt,
+	timingSafeEqual,
+} from "node:crypto";
 import { CliError } from "./errors.ts";
 
 /**
@@ -175,6 +181,20 @@ export async function rewrapProfileKey(
 ): Promise<ProfileKey> {
 	checkPassphrase(passphrase);
 	return await wrap(key.dek, passphrase, name, params);
+}
+
+/**
+ * Check a passphrase against an unlocked key without touching the file: it
+ * must unwrap the very data key in use. Costs one scrypt run.
+ */
+export async function verifyProfilePassphrase(
+	key: ProfileKey,
+	name: string,
+	passphrase: string,
+): Promise<boolean> {
+	const kek = await deriveKek(passphrase, Buffer.from(key.kdf.salt, "base64"), key.kdf);
+	const dek = open(kek, key.wrapped, aad("key", name));
+	return Boolean(dek && dek.length === key.dek.length && timingSafeEqual(dek, key.dek));
 }
 
 export function sealProfile(key: ProfileKey, name: string, json: string): EncryptedProfileFile {
