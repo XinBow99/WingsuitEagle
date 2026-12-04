@@ -31,7 +31,8 @@ data key wrapped with scrypt; `--no-encrypt` opts out). Unlock it with
 `--passphrase-file`, `LINEJS_PROFILE_PASSPHRASE_FILE`, `LINEJS_PROFILE_PASSPHRASE`
 or a terminal prompt. `line auth encrypt` converts an existing plain profile,
 `line auth rekey` changes the passphrase, and `line auth decrypt --out <file>`
-exports a plain copy.
+exports a plain copy. `line serve` instead asks for the passphrase in the
+browser (see below).
 
 ```sh
 line auth encrypt
@@ -137,6 +138,14 @@ stop an attacker from changing the page itself. Also, browsers only allow
 WebCrypto on HTTPS and `localhost`: from another device, serve HTTPS or pass
 `--no-app-encryption`.
 
+With an encrypted profile, `line serve` starts locked (`--unlock browser`, the
+default). It reads no passphrase file or environment variable; every visit or
+reload asks for the token and the profile passphrase, which travels only inside
+the in-page encrypted channel. The first correct passphrase connects to LINE.
+The page keeps no session key, 5 wrong passphrases within 5 minutes block
+unlocking for a while, and Bearer access is off. `--unlock startup` unlocks once
+at startup instead and signs in with the token alone.
+
 ## Docker
 
 The repository's `Dockerfile` is a two-stage build. The first stage builds the
@@ -151,8 +160,6 @@ docker run --rm -it -v linejs-data:/data linejs-cli auth login   # scan the QR o
 docker run --rm -it -v linejs-data:/data -e TZ=Asia/Tokyo linejs-cli
 docker run --rm -v linejs-data:/data linejs-cli --json chats list
 docker run -d -p 127.0.0.1:8787:8787 -v linejs-data:/data \
-  -v "$PWD/secrets/profile-passphrase:/run/secrets/profile-passphrase:ro" \
-  -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase \
   -e LINEJS_WEB_TOKEN=change-me-please linejs-cli serve --host 0.0.0.0
 docker run -d -p 8787:8787 -v linejs-data:/data -v "$PWD/certs:/certs:ro" \
   -e LINEJS_WEB_TOKEN=change-me-please linejs-cli serve --host 0.0.0.0 \
@@ -160,8 +167,9 @@ docker run -d -p 8787:8787 -v linejs-data:/data -v "$PWD/certs:/certs:ro" \
 ```
 
 Profiles live in `/data` (`LINEJS_HOME`), so keep that volume private and the
-profile encrypted, with its passphrase file outside the volume. Use `-it` for
-`auth login` and `tui` (they can then ask for the passphrase).
+profile encrypted, with its passphrase outside the volume. Use `-it` for
+`auth login` and `tui` (they can then ask for the passphrase); `serve` asks for
+it in the browser.
 
 ## MCP
 

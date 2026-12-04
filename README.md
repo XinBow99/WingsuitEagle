@@ -61,7 +61,7 @@ fork，函式庫、CLI 和終端機版（TUI）都還在裡面。
 | ------------ | ------------------------------------ | ---------------------------------------------- |
 | 需要安裝     | Node.js 22.18+（或 24.11+）、pnpm    | Docker Desktop                                 |
 | 登入資料存在 | `%USERPROFILE%\.linejs\default.json` | volume `linejs-data` 裡的 `/data/default.json` |
-| profile 密碼 | 啟動時在終端機輸入                   | 唯讀掛載的密碼檔                               |
+| profile 密碼 | 每次開網頁時在瀏覽器輸入             | 每次開網頁時在瀏覽器輸入（容器裡不放密碼）     |
 | 適合         | 自己電腦上用、開發                   | 放在伺服器或 NAS 上長期跑                      |
 
 ### 方式一：不用 Docker
@@ -74,7 +74,7 @@ pnpm install
 pnpm line auth login
 #    已經有舊的明文 profile 的話，改成執行：pnpm line auth encrypt
 
-# 3. 啟動：會詢問 profile 密碼，然後印出 http://127.0.0.1:8787/#token=… 網址
+# 3. 啟動：印出 http://127.0.0.1:8787/#token=… 網址，打開後輸入 profile 密碼
 pnpm line serve
 ```
 
@@ -82,8 +82,8 @@ pnpm line serve
   從網址列清掉。
 - 想自己決定 token：`$env:LINEJS_WEB_TOKEN = "至少12個字元"`。設定之後終端機
   不會印出 token，開啟頁面時手動輸入就好。
-- 不想每次輸入 profile 密碼，可以把它放在 `.linejs` 以外的檔案：
-  `$env:LINEJS_PROFILE_PASSPHRASE_FILE = "$HOME\.linejs-secret\profile-passphrase"`。
+- profile 加密時，後端啟動後是鎖住的，**每次開啟或重新整理頁面**都要輸入 token
+  和 profile 密碼，詳見[在瀏覽器解鎖](#在瀏覽器解鎖)。
 
 **從手機或其他電腦連線**：先[產生 HTTPS 憑證](#產生-https-憑證)，再執行：
 
@@ -102,32 +102,23 @@ docker run --rm -it -v linejs-data:/data wingsuiteagle auth login
 #    volume 裡已經有舊的明文 profile 的話，改成執行：
 #    docker run --rm -it -v linejs-data:/data wingsuiteagle auth encrypt
 
-# 3. 把 profile 密碼存成檔案（放在 volume 以外，不會被提交）
-New-Item -ItemType Directory -Force secrets | Out-Null
-Set-Content -NoNewline secrets\profile-passphrase "你的profile密碼"
-#    確認它是「檔案」再啟動：掛載的檔案不存在時，Docker 會自動建一個同名的空資料夾
-Test-Path secrets\profile-passphrase -PathType Leaf    # 必須印出 True
-
-# 4. 啟動（只給這台電腦用）
+# 3. 啟動（只給這台電腦用）。容器裡不放 profile 密碼，啟動後是鎖住的
 docker run -d --name wingsuiteagle --restart unless-stopped `
   -p 127.0.0.1:8787:8787 -v linejs-data:/data `
-  -v "${PWD}\secrets\profile-passphrase:/run/secrets/profile-passphrase:ro" `
-  -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase `
   -e LINEJS_WEB_TOKEN=請改成你自己的token `
   wingsuiteagle serve --host 0.0.0.0
 
-# 5. 打開 http://localhost:8787/ ，輸入上面的 LINEJS_WEB_TOKEN
+# 4. 打開 http://localhost:8787/ ，輸入上面的 LINEJS_WEB_TOKEN 和 profile 密碼
+#    第一次輸入正確的密碼時，後端才會連上 LINE
 docker logs wingsuiteagle
 ```
 
-**從手機或其他電腦連線**：先[產生 HTTPS 憑證](#產生-https-憑證)，第 4 步改成：
+**從手機或其他電腦連線**：先[產生 HTTPS 憑證](#產生-https-憑證)，第 3 步改成：
 
 ```powershell
 docker run -d --name wingsuiteagle --restart unless-stopped `
   -p 8787:8787 -v linejs-data:/data `
   -v "${PWD}\certs:/certs:ro" `
-  -v "${PWD}\secrets\profile-passphrase:/run/secrets/profile-passphrase:ro" `
-  -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase `
   -e LINEJS_WEB_TOKEN=請改成你自己的token `
   wingsuiteagle serve --host 0.0.0.0 --tls-cert /certs/cert.pem --tls-key /certs/key.pem
 ```
@@ -137,14 +128,24 @@ docker run -d --name wingsuiteagle --restart unless-stopped `
 ```powershell
 git pull
 docker build -t wingsuiteagle .
-docker rm -f wingsuiteagle     # 再執行一次第 4 步
+docker rm -f wingsuiteagle     # 再執行一次第 3 步
+```
+
+容器重啟後又會回到鎖住的狀態，要在瀏覽器再解鎖一次。
+
+**以前掛載過密碼檔的話**：舊版的第 4 步會用 `-v …\secrets\profile-passphrase…` 和
+`-e LINEJS_PROFILE_PASSPHRASE_FILE=…` 把密碼檔交給容器。新版不會讀它（`docker logs`
+會印出 `Note: … are ignored`），請照上面的第 3 步重建容器，再把檔案刪掉：
+
+```powershell
+docker rm -f wingsuiteagle     # 再執行一次第 3 步
+Remove-Item secrets\profile-passphrase
 ```
 
 - 登入資料（auth token、E2EE 金鑰）加密存在 `linejs-data` volume 裡，詳見
   [Profile 加密](#profile-加密)。刪掉容器不會影響它；`docker volume rm linejs-data`
   才會刪掉登入資料。
-- `secrets/` 和 `certs/` 都在 `.gitignore` 裡。密碼檔請用 ASCII 或 UTF-8；開頭的
-  BOM 和結尾的換行會被忽略。
+- `certs/` 和 `secrets/` 都在 `.gitignore` 裡。
 
 ### 產生 HTTPS 憑證
 
@@ -166,8 +167,9 @@ New-Item -ItemType Directory -Force certs | Out-Null
 | `--host` / `--port`        | 綁定位址（預設 `127.0.0.1:8787`）                             |
 | `--token`                  | 登入 token（或環境變數 `LINEJS_WEB_TOKEN`）                   |
 | `--tls-cert` / `--tls-key` | 啟用 HTTPS（或 `LINEJS_WEB_TLS_CERT` / `LINEJS_WEB_TLS_KEY`） |
-| `--no-app-encryption`      | 關閉頁面內加密，只靠 HTTPS                                    |
-| `--passphrase-file`        | 加密 profile 的密碼檔（或 `LINEJS_PROFILE_PASSPHRASE_FILE`）  |
+| `--no-app-encryption`      | 關閉頁面內加密，只靠 HTTPS（不能和瀏覽器解鎖一起用）          |
+| `--unlock startup`         | 改成啟動時解鎖一次，見[在瀏覽器解鎖](#在瀏覽器解鎖)           |
+| `--passphrase-file`        | 只有 `--unlock startup` 會用到的密碼檔                        |
 | `--square`                 | 一併載入社群（OpenChat）                                      |
 | `--history <n>`            | 第一次打開聊天室時載入的訊息數（預設 50）                     |
 | `--no-legy-encrypted`      | 強制不走 LEGY 加密閘道（通常不需要，見[疑難排解](#疑難排解)） |
@@ -185,8 +187,9 @@ New-Item -ItemType Directory -Force certs | Out-Null
    - 之後所有 API 呼叫都包成一個 AES-256-GCM 加密的 `POST /api/rpc`，連你在
      讀哪個聊天室都看不出來；每個請求帶序號，防止重送。即時事件、圖片、貼圖也
      都加密。
-   - session key 以「不可匯出」的 `CryptoKey` 存在 IndexedDB，重新整理不用再
-     輸入 token；登出時會刪除。
+   - profile 沒加密（或用 `--unlock startup`）時，session key 以「不可匯出」的
+     `CryptoKey` 存在 IndexedDB，重新整理不用再輸入 token；登出時會刪除。
+     [在瀏覽器解鎖](#在瀏覽器解鎖)時則完全不存，每次都要重新輸入。
 
 頁面內加密的用途：如果 TLS 在中途被解開（例如經過反向代理、Cloudflare Tunnel、
 公司 proxy），中間那一層也只看得到密文。但它擋不住能竄改頁面本身的攻擊者，
@@ -207,9 +210,11 @@ profile 加密後存檔：
 - 檔案裡只有 profile 名稱是明文；帳號 mid、顯示名稱也都加密。
 - 檔案被竄改、被換名字、密碼錯誤，都會被偵測出來，不會讀到錯的資料。
 
-解鎖時依序使用：`--passphrase-file <檔案>` → `LINEJS_PROFILE_PASSPHRASE_FILE` →
-`LINEJS_PROFILE_PASSPHRASE` → 在終端機詢問。**密碼不要跟 profile 放在同一個地方**，
-否則加密等於沒做；Docker 請用唯讀掛載的密碼檔（環境變數會被 `docker inspect` 看到）。
+`line serve` 預設在瀏覽器解鎖（見下一節）。其他指令（`tui`、`chats list`…）和
+`serve --unlock startup` 解鎖時依序使用：`--passphrase-file <檔案>` →
+`LINEJS_PROFILE_PASSPHRASE_FILE` → `LINEJS_PROFILE_PASSPHRASE` → 在終端機詢問。
+**密碼不要跟 profile 放在同一個地方**，否則加密等於沒做；環境變數會被
+`docker inspect` 看到，能用 `-it` 在終端機輸入就不要用環境變數。
 
 ```powershell
 pnpm line auth encrypt                     # 把既有的明文 profile 加密
@@ -224,16 +229,36 @@ docker run --rm -it -v linejs-data:/data wingsuiteagle auth encrypt
 它防的是 volume 備份外流、檔案被複製或誤推上 git；防不了已經能讀取執行中
 程式記憶體的攻擊者。
 
+### 在瀏覽器解鎖
+
+profile 已加密時，`line serve` 預設用 `--unlock browser`：
+
+- 啟動時**不讀任何秘密**：不讀密碼檔，也不讀密碼的環境變數（有設定的話，終端機或
+  `docker logs` 會印出 `Note: … are ignored`）。後端啟動後是鎖住的，還沒連上 LINE。
+- 每次開啟或重新整理頁面，都要輸入 token 和 profile 密碼。第一個正確的密碼會解開
+  profile 並連上 LINE；之後的登入則拿來跟已解開的金鑰比對。
+- 密碼只在頁面內加密的通道裡傳送（`POST /api/unlock`），瀏覽器不保存 session key；
+  關閉或重新整理頁面時，後端的 session 也會結束。
+- 5 分鐘內輸錯 5 次密碼，會暫時拒絕解鎖。
+- 這個模式下不能用 `Authorization: Bearer <token>` 直接呼叫 API，也不能搭配
+  `--no-app-encryption`。
+
+想改回以前的做法（啟動時解鎖一次，之後只要 token），加上 `--unlock startup`。這樣
+密碼就得在啟動時提供（終端機輸入、密碼檔或環境變數），安全性比較低。
+
 ## 疑難排解
 
-| 現象                                                   | 原因與處理                                                                                                                       |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `status=404 method=getAllChatMids` / `getMessageBoxes` | LEGY 加密閘道拒絕了這個帳號。新版在 auto 模式下會自動改走一般端點；舊版請加 `--no-legy-encrypted`。                              |
-| 登入頁顯示「the browser only allows that on HTTPS」    | 你用純 HTTP 從其他裝置連線。請加 `--tls-cert`/`--tls-key`，或使用 `--no-app-encryption`。                                        |
-| 重啟後要重新輸入 token                                 | 正常現象：後端的 session 只存在記憶體裡。                                                                                        |
-| `The passphrase file is a directory` / `EISDIR`        | 啟動容器時密碼檔還不存在，Docker 自動建了同名的空資料夾。刪掉 `secrets\profile-passphrase` 資料夾、寫好密碼檔後再 `docker run`。 |
-| `PROFILE_LOCKED`：Profile is encrypted                 | profile 已加密但沒拿到密碼。請用 `--passphrase-file`、環境變數，或用 `-it` 在終端機輸入。                                        |
-| 自己傳的圖片沒有馬上出現在對話裡                       | 要等 LINE 把訊息同步回來才會顯示。                                                                                               |
+| 現象                                                   | 原因與處理                                                                                                                     |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `status=404 method=getAllChatMids` / `getMessageBoxes` | LEGY 加密閘道拒絕了這個帳號。新版在 auto 模式下會自動改走一般端點；舊版請加 `--no-legy-encrypted`。                            |
+| 登入頁顯示「the browser only allows that on HTTPS」    | 你用純 HTTP 從其他裝置連線。請加 `--tls-cert`/`--tls-key`，或使用 `--no-app-encryption`。                                      |
+| 重啟後要重新輸入 token                                 | 正常現象：後端的 session 只存在記憶體裡。                                                                                      |
+| 重新整理後又要輸入 token 和密碼                        | 正常現象：profile 加密時預設[在瀏覽器解鎖](#在瀏覽器解鎖)，頁面不保存金鑰。                                                    |
+| `Too many wrong passphrases; wait a few minutes.`      | 5 分鐘內輸錯 5 次密碼。等幾分鐘再試。                                                                                          |
+| `Note: … are ignored`                                  | 啟動時還帶著密碼檔或密碼環境變數，在瀏覽器解鎖時不會用到。拿掉它們、刪掉密碼檔，見[方式二](#方式二docker)。                    |
+| `The passphrase file is a directory` / `EISDIR`        | 用 `--unlock startup` 掛載密碼檔時，檔案還不存在，Docker 自動建了同名的空資料夾。刪掉那個資料夾、寫好密碼檔後再 `docker run`。 |
+| `PROFILE_LOCKED`：Profile is encrypted                 | profile 已加密但沒拿到密碼。請用 `--passphrase-file`、環境變數，或用 `-it` 在終端機輸入。                                      |
+| 自己傳的圖片沒有馬上出現在對話裡                       | 要等 LINE 把訊息同步回來才會顯示。                                                                                             |
 
 ## 不想要後端？請 Claude 協助
 

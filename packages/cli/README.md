@@ -100,6 +100,8 @@ a terminal. Keep the passphrase away from the profile directory (a Docker
 secret, a password manager): next to the profile it protects nothing.
 `LINEJS_PROFILE_PASSPHRASE` is visible to `docker inspect` and `/proc`; prefer
 the file. `auth profiles` and `auth logout` never need the passphrase.
+`line serve` is the exception: by default it asks for the passphrase in the
+browser instead (see [Unlocking in the browser](#unlocking-in-the-browser)).
 
 ## Global options
 
@@ -285,7 +287,8 @@ There are two layers, and they work independently:
    - Pictures and stickers are decrypted into `blob:` URLs. Videos load when
      you click them.
    - The session key is kept in IndexedDB as a non-extractable `CryptoKey`,
-     so a reload keeps you signed in. Signing out deletes it.
+     so a reload keeps you signed in. Signing out deletes it. When the
+     profile is unlocked in the browser, the key is not stored at all.
 
 What each layer is for:
 
@@ -302,10 +305,34 @@ plain-HTTP server from another device, serve HTTPS instead, or turn in-page
 encryption off with `--no-app-encryption`. `line serve` warns when it binds a
 network address without TLS.
 
+### Unlocking in the browser
+
+When the profile is encrypted, `line serve` defaults to `--unlock browser`:
+
+- Nothing secret is read at startup: no passphrase file and no passphrase
+  environment variable (if one is set, the server prints a note that it is
+  ignored). The server starts locked and does not connect to LINE yet.
+- Every visit or reload asks for the token and the profile passphrase. The
+  first correct passphrase opens the profile and connects to LINE; later ones
+  are checked against the unlocked key.
+- The passphrase travels only inside the in-page encrypted channel
+  (`POST /api/unlock`). The page does not store the session key, and it ends
+  the server session when it is closed or reloaded. Routes answer `423` until
+  the session has unlocked.
+- After 5 wrong passphrases within 5 minutes, unlocking answers `429` for a
+  while.
+- Bearer access is off, and `--no-app-encryption` is refused.
+
+`--unlock startup` restores the older behaviour: the profile is unlocked once
+at startup (`--passphrase-file`, the environment or a prompt), and sign-in
+needs only the token.
+
+### API
+
 The API routes are listed below. With in-page encryption the browser only
 reaches them through `POST /api/rpc`. Scripts can call them directly with
 `Authorization: Bearer <token>`, over HTTPS, or over plain HTTP when
-`--no-app-encryption` is set.
+`--no-app-encryption` is set; not when the profile is unlocked in the browser.
 
 | Method and path                     | Purpose                                                          |
 | ----------------------------------- | ---------------------------------------------------------------- |
@@ -344,10 +371,8 @@ docker run --rm -it -v linejs-data:/data linejs-cli auth login   # QR login, onc
 docker run --rm -it -v linejs-data:/data -e TZ=Asia/Tokyo linejs-cli
 docker run --rm -v linejs-data:/data linejs-cli --json contacts list
 # web client: backend in the container, frontend in your browser; the
-# encrypted profile is unlocked with a passphrase file mounted read-only
+# container holds no passphrase, and every visit unlocks the profile
 docker run -d --name line-web -p 127.0.0.1:8787:8787 -v linejs-data:/data \
-  -v "$PWD/secrets/profile-passphrase:/run/secrets/profile-passphrase:ro" \
-  -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase \
   -e LINEJS_WEB_TOKEN=change-me-please linejs-cli serve --host 0.0.0.0
 # the same over HTTPS, with cert.pem and key.pem in ./certs
 docker run -d --name line-web -p 8787:8787 -v linejs-data:/data \
@@ -359,7 +384,8 @@ docker run -d --name line-web -p 8787:8787 -v linejs-data:/data \
 `LINEJS_HOME` is `/data` inside the image, so the volume holds the auth token
 and E2EE keys: keep it private, and keep the profile encrypted (see Profile
 encryption) with its passphrase outside the volume. Interactive commands need
-`-it`; with `-it` they can also ask for the passphrase.
+`-it`; with `-it` they can also ask for the passphrase. `serve` asks for it in
+the browser, so a restarted container is locked until someone signs in.
 
 ## MCP server
 
