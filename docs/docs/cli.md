@@ -148,25 +148,28 @@ at startup instead and signs in with the token alone.
 
 ### MCP endpoint for Codex and Claude Code
 
-`--mcp read`, `--mcp send` or `--mcp read,send` adds an MCP endpoint at
-`http://127.0.0.1:8788/mcp` that uses the server's LINE session, so the client
-never sees the profile passphrase. `read` lists chats, reads messages (without
-read receipts), waits for new ones and shows pictures; `send` sends messages,
-reacts and marks chats as read. Clients authenticate with their own Bearer
-token (`--mcp-token` or `LINEJS_MCP_TOKEN`), and `--mcp-chats` limits the tools
-to some chats.
+`line serve` also serves an MCP endpoint on `127.0.0.1:8788` that uses the
+server's LINE session, so the client never sees the profile passphrase. It
+accepts nothing until you make a connection in the web client: **Settings → MCP
+connections**, give it a name, tick `read` (list chats, read messages without
+read receipts, wait for new ones, show pictures) and/or `send` (send messages,
+react, mark as read), pick every chat or some, and press **Create link**. The
+link, `http://127.0.0.1:8788/mcp/wse_mcp_…`, is shown once; revoke it there at
+any time. Only a hash of each token is stored, next to the profile.
+
+```sh
+claude mcp add --transport http line http://127.0.0.1:8788/mcp/wse_mcp_…
+```
 
 ```toml
 # ~/.codex/config.toml
 [mcp_servers.line]
-url = "http://127.0.0.1:8788/mcp"
-bearer_token_env_var = "LINEJS_MCP_TOKEN"
+url = "http://127.0.0.1:8788/mcp/wse_mcp_…"
 ```
 
-```sh
-claude mcp add --transport http line http://127.0.0.1:8788/mcp \
-  --header "Authorization: Bearer $LINEJS_MCP_TOKEN"
-```
+`--mcp read|send|read,send` (with `--mcp-token` or `LINEJS_MCP_TOKEN`, and
+optionally `--mcp-chats`) adds one fixed connection from the command line;
+`--no-mcp-endpoint` turns the endpoint off.
 
 Message text comes from other people and may try to instruct the model; tool
 results label it as data. Grant `send` deliberately and keep the client asking

@@ -144,12 +144,13 @@ function Get-McpServeArgs([string]$Mcp, [string[]]$Chats) {
 }
 
 function Show-McpInfo([int]$Port, [string]$Mcp, [string[]]$Chats) {
-	$names = @($Chats | Where-Object { $_ })
-	$scope = if ($names.Count -gt 0) { $names -join ", " } else { "all chats" }
-	Write-Host ("MCP for Codex / Claude Code: http://127.0.0.1:{0}/mcp  (scopes: {1}; {2})" -f $Port, $Mcp, $scope) -ForegroundColor Green
-	Write-Host "  The token is in secrets\mcp-token. Clients read it from LINEJS_MCP_TOKEN; to set it for your user:" -ForegroundColor DarkGray
-	Write-Host '  [Environment]::SetEnvironmentVariable("LINEJS_MCP_TOKEN", (Get-Content secrets\mcp-token), "User")' -ForegroundColor DarkGray
-	Write-Host "  Then restart Codex / Claude Code. Setup: README, section MCP." -ForegroundColor DarkGray
+	Write-Host ("MCP for Codex / Claude Code: http://127.0.0.1:{0}/mcp/<token>" -f $Port) -ForegroundColor Green
+	Write-Host "  Make a link in the web client (Settings -> MCP connections) and paste it into Codex or Claude Code." -ForegroundColor DarkGray
+	if ($Mcp) {
+		$names = @($Chats | Where-Object { $_ })
+		$scope = if ($names.Count -gt 0) { $names -join ", " } else { "all chats" }
+		Write-Host ("  Fixed connection (-Mcp): {0}; {1}; token in secrets\mcp-token, sent as Bearer." -f $Mcp, $scope) -ForegroundColor DarkGray
+	}
 	Write-Host ""
 }
 

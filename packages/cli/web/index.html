@@ -177,6 +177,17 @@
 					stroke-linejoin="round"
 				/>
 			</symbol>
+			<symbol id="i-settings" viewBox="0 0 24 24">
+				<path
+					d="M4 7h9m4 0h3M4 17h3m4 0h9"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.9"
+					stroke-linecap="round"
+				/>
+				<circle cx="15" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.9" />
+				<circle cx="9" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.9" />
+			</symbol>
 			<symbol id="i-play" viewBox="0 0 24 24">
 				<path
 					d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5Z"
@@ -256,6 +267,10 @@
 					</label>
 				</fieldset>
 				<div class="rail-end">
+					<button id="settings-open" type="button" class="icon-button" title="Settings">
+						<svg aria-hidden="true"><use href="#i-settings" /></svg>
+						<span class="visually-hidden">Settings</span>
+					</button>
 					<button id="signout" type="button" class="icon-button" title="Sign out">
 						<svg aria-hidden="true"><use href="#i-signout" /></svg>
 						<span class="visually-hidden">Sign out</span>
@@ -372,6 +387,95 @@
 					<button value="ok" class="pill danger">Unsend</button>
 				</div>
 			</form>
+		</dialog>
+
+		<dialog id="settings" class="settings" aria-labelledby="settings-title">
+			<header class="settings-header">
+				<h2 id="settings-title">Settings</h2>
+				<button id="settings-close" type="button" class="icon-button" title="Close (Esc)">
+					<svg aria-hidden="true"><use href="#i-close" /></svg>
+					<span class="visually-hidden">Close settings</span>
+				</button>
+			</header>
+			<div class="settings-body">
+				<nav class="settings-tabs" aria-label="Settings sections">
+					<a href="#settings-mcp" class="settings-tab" aria-current="page">MCP connections</a>
+				</nav>
+				<section id="settings-mcp" class="settings-section" aria-labelledby="mcp-title">
+					<h3 id="mcp-title">MCP connections</h3>
+					<p class="muted">
+						Let Codex, Claude Code or another MCP client use LINE through this server. Each
+						connection has its own link and permissions; revoke it to cut that client off at once.
+						Clients never see your profile passphrase.
+					</p>
+					<p id="mcp-status" class="mcp-status" role="status"></p>
+					<ul id="mcp-list" class="mcp-list" aria-label="Connections"></ul>
+
+					<div id="mcp-created" class="mcp-created" hidden>
+						<h4>Copy the link now</h4>
+						<p class="muted">
+							It is shown only once. Anyone who has it can use this connection, so paste it only
+							into your own AI client.
+						</p>
+						<div id="mcp-snippets" class="mcp-snippets"></div>
+						<button id="mcp-done" type="button" class="pill">Done</button>
+					</div>
+
+					<form id="mcp-form" class="mcp-form" novalidate>
+						<h4>New connection</h4>
+						<label for="mcp-name">Name</label>
+						<input
+							id="mcp-name"
+							maxlength="60"
+							placeholder="Codex on my laptop"
+							autocomplete="off"
+						/>
+						<fieldset>
+							<legend>It may</legend>
+							<label class="mcp-choice">
+								<input type="checkbox" name="mcp-scope" value="read" checked />
+								<span
+									><strong>Read</strong>
+									<span class="muted"
+										>list chats, read messages, wait for new ones, view pictures</span
+									></span
+								>
+							</label>
+							<label class="mcp-choice">
+								<input type="checkbox" name="mcp-scope" value="send" />
+								<span
+									><strong>Send</strong>
+									<span class="muted">send messages, react and mark as read, as you</span></span
+								>
+							</label>
+						</fieldset>
+						<fieldset>
+							<legend>Chats</legend>
+							<label class="mcp-choice">
+								<input type="radio" name="mcp-chats" value="all" checked />
+								<span>Every chat</span>
+							</label>
+							<label class="mcp-choice">
+								<input type="radio" name="mcp-chats" value="some" />
+								<span>Only the chats I pick</span>
+							</label>
+							<div id="mcp-picker" class="mcp-picker" hidden>
+								<label for="mcp-chat-filter" class="visually-hidden">Search chats</label>
+								<input
+									id="mcp-chat-filter"
+									type="search"
+									placeholder="Search chats"
+									autocomplete="off"
+								/>
+								<p id="mcp-picked" class="muted"></p>
+								<ul id="mcp-chat-options" class="mcp-chat-options" aria-label="Chats to allow"></ul>
+							</div>
+						</fieldset>
+						<p id="mcp-error" class="signin-error" role="alert"></p>
+						<button id="mcp-create" type="submit" class="pill solid">Create link</button>
+					</form>
+				</section>
+			</div>
 		</dialog>
 
 		<dialog id="viewer" class="viewer" aria-label="Photos and videos">

@@ -40,7 +40,7 @@ param(
 	[switch]$NewToken,
 	# Make a new certificate, e.g. after this computer's IP address changed.
 	[switch]$NewCert,
-	# Serve MCP for Codex / Claude Code with these scopes: read, send or read,send.
+	# Also accept the fixed connection in secrets\mcp-token, with these scopes: read, send or read,send.
 	[ValidateSet("read", "send", "read,send")]
 	[string]$Mcp,
 	# MCP port; always bound to 127.0.0.1.
@@ -95,13 +95,13 @@ try {
 	# Passed through the environment, not the command line, so it does not show
 	# up in the process list.
 	$env:LINEJS_WEB_TOKEN = Get-WebToken $Token $root $NewToken.IsPresent
+	$serveArgs += @("--mcp-port", "$McpPort", "--mcp-host", "127.0.0.1")
 	if ($Mcp) {
 		$env:LINEJS_MCP_TOKEN = Get-McpToken $root $NewMcpToken.IsPresent
 		$serveArgs += Get-McpServeArgs $Mcp $McpChats
-		$serveArgs += @("--mcp-port", "$McpPort", "--mcp-host", "127.0.0.1")
 	}
 	Show-SignInUrls $scheme $Port $Lan.IsPresent $env:LINEJS_WEB_TOKEN
-	if ($Mcp) { Show-McpInfo $McpPort $Mcp $McpChats }
+	Show-McpInfo $McpPort $Mcp $McpChats
 	Write-Step "Starting the backend; stop it with Ctrl+C"
 	pnpm @serveArgs
 	exit $LASTEXITCODE

@@ -3,7 +3,13 @@ import type { CommandSpec } from "../command.ts";
 import { CliError, errorMessage, UsageError } from "../errors.ts";
 import { PASSPHRASE_ENV, PASSPHRASE_FILE_ENV } from "../profile-passphrase.ts";
 import { inspectProfile } from "../profile-store.ts";
-import { McpEndpoint, type McpScope, parseMcpScopes } from "../server/mcp-endpoint.ts";
+import { connectionsPath, McpConnectionStore } from "../server/mcp-connections.ts";
+import {
+	McpEndpoint,
+	type McpScope,
+	mcpToolNames,
+	parseMcpScopes,
+} from "../server/mcp-endpoint.ts";
 import {
 	generateToken,
 	loadWebAssets,
@@ -101,17 +107,23 @@ const serveCommand: CommandSpec = {
 				"Send talk messages with end-to-end encryption (default). Use --no-e2ee to disable.",
 		},
 		{
+			name: "mcp-endpoint",
+			type: "boolean",
+			description:
+				"Serve the MCP endpoint for Codex, Claude Code and other MCP clients (default). It uses this server's LINE session and answers only tokens of connections made in the web client's Settings (or with --mcp). Use --no-mcp-endpoint to turn it off.",
+		},
+		{
 			name: "mcp",
 			type: "string",
 			valueName: "scopes",
 			description:
-				"Also serve an MCP endpoint for Codex, Claude Code and other MCP clients, using this server's LINE session: read (list chats, read messages, wait for new ones, view pictures), send (send messages, react, mark as read), or read,send. Off by default.",
+				"Also accept one connection set up on the command line, with the token from --mcp-token or LINEJS_MCP_TOKEN: read (list chats, read messages, wait for new ones, view pictures), send (send messages, react, mark as read), or read,send.",
 		},
 		{
 			name: "mcp-port",
 			type: "number",
 			valueName: "n",
-			description: "Port of the MCP endpoint (default 8788). It serves plain HTTP at /mcp.",
+			description: "Port of the MCP endpoint (default 8788). It serves plain HTTP at /mcp/<token>.",
 		},
 		{
 			name: "mcp-host",
@@ -124,22 +136,22 @@ const serveCommand: CommandSpec = {
 			name: "mcp-token",
 			type: "string",
 			valueName: "secret",
-			description: `Bearer token MCP clients must send (default: ${MCP_TOKEN_ENV}, else a random one that is printed).`,
+			description: `Token of the --mcp connection (default: ${MCP_TOKEN_ENV}, else a random one that is printed).`,
 		},
 		{
 			name: "mcp-chats",
 			type: "string",
 			valueName: "list",
 			description:
-				"Comma-separated chat ids or exact chat names the MCP tools may use (default: every chat). Names are matched once, when the profile is unlocked.",
+				"Comma-separated chat ids or exact chat names the --mcp connection may use (default: every chat). Names are matched once, when the profile is unlocked.",
 		},
 	],
 	examples: [
 		"line serve",
 		"line serve --port 9000 --square",
 		"line serve --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem",
-		"line serve --mcp read",
-		"line serve --mcp read,send --mcp-chats Family",
+		"line serve --no-mcp-endpoint",
+		"LINEJS_MCP_TOKEN=a-long-secret line serve --mcp read,send --mcp-chats Family",
 		`${TOKEN_ENV}=change-me line serve --host 0.0.0.0`,
 	],
 	auth: true,
@@ -176,20 +188,23 @@ const serveCommand: CommandSpec = {
 		const appEncryption = context.getBool("app-encryption", true);
 		const assets = await loadWebAssets();
 
-		let mcp:
-			| { scopes: Set<McpScope>; port: number; host: string; token: string; chats?: string[] }
-			| undefined;
+		const mcpEndpoint = context.getBool("mcp-endpoint", true);
+		const mcpPort = context.getNumber("mcp-port") ?? 8788;
+		if (!Number.isInteger(mcpPort) || mcpPort < 0 || mcpPort > 65_535) {
+			throw new UsageError("--mcp-port must be an integer from 0 to 65535");
+		}
+		const mcpHost = context.getString("mcp-host") ?? "127.0.0.1";
+		/** The connection --mcp sets up, next to those made in the settings page. */
+		let fixedMcp: { scopes: Set<McpScope>; token: string; chats?: string[] } | undefined;
 		const mcpScopes = context.getString("mcp");
 		if (mcpScopes !== undefined) {
+			if (!mcpEndpoint)
+				throw new UsageError("--mcp needs the MCP endpoint; drop --no-mcp-endpoint.");
 			let scopes: Set<McpScope>;
 			try {
 				scopes = parseMcpScopes(mcpScopes);
 			} catch (error) {
 				throw new UsageError(errorMessage(error));
-			}
-			const mcpPort = context.getNumber("mcp-port") ?? 8788;
-			if (!Number.isInteger(mcpPort) || mcpPort < 0 || mcpPort > 65_535) {
-				throw new UsageError("--mcp-port must be an integer from 0 to 65535");
 			}
 			const mcpToken = context.getString("mcp-token") ?? context.settings.env[MCP_TOKEN_ENV];
 			if (mcpToken !== undefined && mcpToken.length < 12) {
@@ -204,20 +219,21 @@ const serveCommand: CommandSpec = {
 				.map((chat) => chat.trim())
 				.filter(Boolean);
 			if (chats && !chats.length) throw new UsageError("--mcp-chats lists no chats.");
-			mcp = {
-				scopes,
-				port: mcpPort,
-				host: context.getString("mcp-host") ?? "127.0.0.1",
-				token: mcpToken || generateToken(),
-				...(chats ? { chats } : {}),
-			};
+			fixedMcp = { scopes, token: mcpToken || generateToken(), ...(chats ? { chats } : {}) };
 		} else {
-			for (const name of ["mcp-port", "mcp-host", "mcp-token", "mcp-chats"]) {
+			for (const name of ["mcp-token", "mcp-chats"]) {
 				if (context.getString(name) !== undefined) {
 					throw new UsageError(`--${name} needs --mcp read, --mcp send or --mcp read,send.`);
 				}
 			}
 		}
+		const mcpStore = new McpConnectionStore(connectionsPath(context.settings.profile.path));
+		try {
+			await mcpStore.load();
+		} catch (error) {
+			context.output.writeErrLine(`Cannot read the MCP connections: ${errorMessage(error)}`);
+		}
+		if (fixedMcp) mcpStore.setFixed(fixedMcp.token, fixedMcp.scopes, fixedMcp.chats);
 
 		const header = await inspectProfile(
 			context.settings.profile.path,
@@ -256,29 +272,35 @@ const serveCommand: CommandSpec = {
 			const address = await server.listen(port, host);
 			let endpoint: McpEndpoint | undefined;
 			let mcpUrl: string | undefined;
-			if (mcp) {
+			let mcpProblem: string | undefined;
+			if (mcpEndpoint) {
 				endpoint = new McpEndpoint({
 					bridge: server,
-					token: mcp.token,
-					scopes: mcp.scopes,
-					...(mcp.chats ? { chats: mcp.chats } : {}),
+					authenticate: (secret) => mcpStore.authenticate(secret),
 					version: VERSION,
 					audit: (line) => context.output.writeErrLine(`[${new Date().toISOString()}] ${line}`),
 				});
 				try {
-					const mcpAddress = await endpoint.listen(mcp.port, mcp.host);
-					const mcpHost =
-						mcp.host === "0.0.0.0" || mcp.host === "::"
+					const mcpAddress = await endpoint.listen(mcpPort, mcpHost);
+					const shown =
+						mcpHost === "0.0.0.0" || mcpHost === "::"
 							? "127.0.0.1"
-							: mcp.host.includes(":")
-								? `[${mcp.host}]`
-								: mcp.host;
-					mcpUrl = `http://${mcpHost}:${mcpAddress.port}/mcp`;
+							: mcpHost.includes(":")
+								? `[${mcpHost}]`
+								: mcpHost;
+					mcpUrl = `http://${shown}:${mcpAddress.port}/mcp`;
 				} catch (error) {
-					await server.close();
-					throw new CliError("USAGE", `Cannot start the MCP endpoint: ${errorMessage(error)}`);
+					await endpoint.close();
+					endpoint = undefined;
+					if (fixedMcp) {
+						await server.close();
+						throw new CliError("USAGE", `Cannot start the MCP endpoint: ${errorMessage(error)}`);
+					}
+					// Another server may hold the port: the web client still works.
+					mcpProblem = `MCP endpoint off: cannot listen on ${mcpHost}:${mcpPort} (${errorMessage(error)}). Pass --mcp-port to use another port.`;
 				}
 			}
+			server.setMcp({ store: mcpStore, url: mcpUrl });
 			const shownHost =
 				host === "0.0.0.0" || host === "::" ? "localhost" : host.includes(":") ? `[${host}]` : host;
 			const url = `${tls ? "https" : "http"}://${shownHost}:${address.port}/`;
@@ -293,7 +315,7 @@ const serveCommand: CommandSpec = {
 					appEncryption,
 					profileEncrypted: profile === "encrypted",
 					unlock: unlockMode,
-					...(mcp && mcpUrl ? { mcp: { url: mcpUrl, scopes: [...mcp.scopes] } } : {}),
+					...(mcpUrl ? { mcp: { url: mcpUrl, connections: mcpStore.list().length } } : {}),
 				});
 			} else {
 				context.output.writeErrLine(`WingsuitEagle (LINE web client): ${signIn}`);
@@ -313,22 +335,27 @@ const serveCommand: CommandSpec = {
 							: "Warning: plain HTTP on a network address. The token and your messages cross the network unencrypted; add --tls-cert/--tls-key.",
 					);
 				}
-				if (mcp && mcpUrl && endpoint) {
+				if (mcpUrl) {
 					context.output.writeErrLine(
-						`MCP endpoint (Codex, Claude Code): ${mcpUrl} · scopes: ${[...mcp.scopes].join(",")} · chats: ${mcp.chats ? mcp.chats.join(", ") : "all"}`,
+						`MCP endpoint (Codex, Claude Code): ${mcpUrl}/<token> · make connections in the web client: Settings → MCP.`,
 					);
-					context.output.writeErrLine(`MCP tools: ${endpoint.toolNames.join(", ")}`);
-					context.output.writeErrLine(
-						context.getString("mcp-token") || context.settings.env[MCP_TOKEN_ENV]
-							? `MCP clients send the token from ${MCP_TOKEN_ENV} as a Bearer token.`
-							: `MCP token (Bearer): ${mcp.token}`,
-					);
-					if (!isLoopback(mcp.host)) {
+					if (fixedMcp) {
+						context.output.writeErrLine(
+							`--mcp connection: scopes ${[...fixedMcp.scopes].join(",")} · chats: ${fixedMcp.chats ? fixedMcp.chats.join(", ") : "all"} · tools: ${mcpToolNames(fixedMcp.scopes).join(", ")}`,
+						);
+						context.output.writeErrLine(
+							context.getString("mcp-token") || context.settings.env[MCP_TOKEN_ENV]
+								? `Its clients send the token from ${MCP_TOKEN_ENV} as a Bearer token.`
+								: `Its token (Bearer): ${fixedMcp.token}`,
+						);
+					}
+					if (!isLoopback(mcpHost)) {
 						context.output.writeErrLine(
 							"Warning: the MCP endpoint is plain HTTP on a network address. Only publish it to this machine (Docker: -p 127.0.0.1:8788:8788).",
 						);
 					}
 				}
+				if (mcpProblem) context.output.writeErrLine(mcpProblem);
 				context.output.writeErrLine("Press Ctrl+C to stop.");
 			}
 
@@ -345,6 +372,7 @@ const serveCommand: CommandSpec = {
 			context.output.writeErrLine("Stopping…");
 			await endpoint?.close();
 			await server.close();
+			await mcpStore.flush().catch(() => {});
 			return { ok: true };
 		};
 

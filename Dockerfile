@@ -76,8 +76,8 @@ USER node
 WORKDIR /home/node
 
 # `line serve --host 0.0.0.0` (the web client backend) listens on 8787;
-# `--mcp ... --mcp-host 0.0.0.0` adds the MCP endpoint on 8788 (publish it on
-# the host's 127.0.0.1 only).
+# `--mcp-host 0.0.0.0` makes the MCP endpoint on 8788 reachable (publish it on
+# the host's 127.0.0.1 only, on the same port).
 EXPOSE 8787 8788
 
 ENTRYPOINT ["/sbin/tini", "--", "line"]

@@ -104,6 +104,22 @@ const ui = {
 	confirm: /** @type {HTMLDialogElement} */ ($("confirm")),
 	confirmText: $("confirm-text"),
 	viewer: /** @type {HTMLDialogElement} */ ($("viewer")),
+	settingsOpen: $("settings-open"),
+	settings: /** @type {HTMLDialogElement} */ ($("settings")),
+	settingsClose: $("settings-close"),
+	mcpStatus: $("mcp-status"),
+	mcpList: $("mcp-list"),
+	mcpCreated: $("mcp-created"),
+	mcpSnippets: $("mcp-snippets"),
+	mcpDone: $("mcp-done"),
+	mcpForm: /** @type {HTMLFormElement} */ ($("mcp-form")),
+	mcpName: /** @type {HTMLInputElement} */ ($("mcp-name")),
+	mcpPicker: $("mcp-picker"),
+	mcpChatFilter: /** @type {HTMLInputElement} */ ($("mcp-chat-filter")),
+	mcpPicked: $("mcp-picked"),
+	mcpChatOptions: $("mcp-chat-options"),
+	mcpError: $("mcp-error"),
+	mcpCreate: /** @type {HTMLButtonElement} */ ($("mcp-create")),
 	viewerStage: $("viewer-stage"),
 	viewerCount: $("viewer-count"),
 	viewerClose: $("viewer-close"),
@@ -363,9 +379,9 @@ function el(tag, className, text) {
 	return element;
 }
 
-/** Whether a modal dialog (unsend confirmation, media viewer) is open. */
+/** Whether a modal dialog (unsend confirmation, media viewer, settings) is open. */
 function modalOpen() {
-	return ui.confirm.open || ui.viewer.open;
+	return ui.confirm.open || ui.viewer.open || ui.settings.open;
 }
 
 /** @param {string} name @param {string} [className] */
@@ -1352,6 +1368,293 @@ async function copyCode(button) {
 		showError(error);
 	}
 }
+
+// ---------------------------------------------------------------- settings
+
+/**
+ * @typedef {{ id: string, name: string, scopes: ("read" | "send")[], chats: string[] | null, createdAt: number, lastUsedAt: number | null, fixed?: boolean }} McpConnection
+ */
+
+const settings = {
+	/** @type {Set<string>} Chats picked for a new connection. */
+	picked: new Set(),
+	/** @type {string | null} The connection whose Revoke was pressed once. */
+	confirming: null,
+};
+const PICKER_LIMIT = 80;
+
+ui.settingsOpen.addEventListener("click", () => {
+	ui.mcpError.textContent = "";
+	ui.settings.showModal();
+	void loadMcp();
+});
+ui.settingsClose.addEventListener("click", () => ui.settings.close());
+ui.settings.addEventListener("close", () => {
+	// The one-time link must not linger on screen once the dialog is closed.
+	ui.mcpCreated.hidden = true;
+	ui.mcpSnippets.replaceChildren();
+	ui.mcpForm.hidden = false;
+	settings.confirming = null;
+});
+ui.settings.addEventListener("click", (event) => {
+	if (event.target === ui.settings) ui.settings.close();
+});
+
+/** @param {number | null} at */
+function since(at) {
+	if (!at) return "never used";
+	const minutes = Math.round((Date.now() - at) / 60_000);
+	if (minutes < 1) return "used just now";
+	if (minutes < 60) return `used ${minutes} min ago`;
+	const hours = Math.round(minutes / 60);
+	if (hours < 48) return `used ${hours} h ago`;
+	return `used ${new Date(at).toLocaleDateString()}`;
+}
+
+async function loadMcp() {
+	ui.mcpStatus.textContent = "Loading…";
+	try {
+		const data =
+			/** @type {{ available: boolean, url: string | null, connections: McpConnection[] }} */ (
+				await api("/api/mcp")
+			);
+		ui.mcpStatus.textContent = data.available
+			? `Clients connect to ${data.url}/<token>, on this computer only.`
+			: "The MCP endpoint is off, so links made here cannot connect yet. Start line serve without --no-mcp-endpoint, or with a free --mcp-port.";
+		ui.mcpStatus.dataset.state = data.available ? "on" : "off";
+		renderMcpList(data.connections);
+	} catch (error) {
+		ui.mcpStatus.textContent = "";
+		showError(error);
+	}
+}
+
+/** @param {string[] | null} chats */
+function describeChats(chats) {
+	if (!chats) return "every chat";
+	const names = chats.map((mid) => state.conversations.get(mid)?.name ?? mid);
+	return names.length <= 3
+		? names.join(", ")
+		: `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
+}
+
+/** @param {McpConnection[]} connections */
+function renderMcpList(connections) {
+	ui.mcpList.replaceChildren(
+		...connections.map((connection) => {
+			const item = el("li", "mcp-item");
+			const info = el("div", "mcp-info");
+			const title = el("p", "mcp-name", connection.name);
+			const sends = connection.scopes.includes("send");
+			const reads = connection.scopes.includes("read");
+			title.append(
+				" ",
+				el(
+					"span",
+					`mcp-badge${sends ? " send" : ""}`,
+					sends ? (reads ? "Read & send" : "Send only") : "Read only",
+				),
+			);
+			info.append(
+				title,
+				el(
+					"p",
+					"muted",
+					`${describeChats(connection.chats)} · created ${new Date(connection.createdAt).toLocaleDateString()} · ${since(connection.lastUsedAt)}`,
+				),
+			);
+			item.append(info);
+			if (connection.fixed) {
+				item.append(el("span", "muted mcp-fixed", "--mcp"));
+			} else {
+				const revoke = el(
+					"button",
+					`pill${settings.confirming === connection.id ? " danger" : ""}`,
+					settings.confirming === connection.id ? "Revoke now" : "Revoke",
+				);
+				revoke.type = "button";
+				revoke.dataset.revoke = connection.id;
+				revoke.setAttribute("aria-label", `Revoke ${connection.name}`);
+				item.append(revoke);
+			}
+			return item;
+		}),
+	);
+	if (!connections.length) ui.mcpList.append(el("li", "muted mcp-empty", "No connections yet."));
+}
+
+ui.mcpList.addEventListener("click", async (event) => {
+	const button = /** @type {HTMLElement} */ (event.target).closest("[data-revoke]");
+	if (!(button instanceof HTMLButtonElement)) return;
+	const id = button.dataset.revoke ?? "";
+	// Two presses: the first arms the button, the second revokes.
+	if (settings.confirming !== id) {
+		settings.confirming = id;
+		button.textContent = "Revoke now";
+		button.classList.add("danger");
+		return;
+	}
+	button.disabled = true;
+	try {
+		await api(`/api/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+		settings.confirming = null;
+		announce("Connection revoked.");
+		await loadMcp();
+	} catch (error) {
+		button.disabled = false;
+		showError(error);
+	}
+});
+
+for (const radio of ui.mcpForm.querySelectorAll('input[name="mcp-chats"]')) {
+	radio.addEventListener("change", () => {
+		const some =
+			/** @type {HTMLInputElement} */ (ui.mcpForm.querySelector('input[name="mcp-chats"]:checked'))
+				.value === "some";
+		ui.mcpPicker.hidden = !some;
+		if (some) renderChatOptions();
+	});
+}
+ui.mcpChatFilter.addEventListener("input", () => renderChatOptions());
+
+/** The chats to pick from: matching the search, picked ones first. */
+function renderChatOptions() {
+	const query = ui.mcpChatFilter.value.trim().toLowerCase();
+	const all = [...state.conversations.values()];
+	const matching = all.filter(
+		(conversation) => !query || conversation.name.toLowerCase().includes(query),
+	);
+	matching.sort(
+		(a, b) =>
+			Number(settings.picked.has(b.mid)) - Number(settings.picked.has(a.mid)) ||
+			b.lastActivity - a.lastActivity ||
+			a.name.localeCompare(b.name),
+	);
+	ui.mcpChatOptions.replaceChildren(
+		...matching.slice(0, PICKER_LIMIT).map((conversation) => {
+			const item = el("li");
+			const label = el("label", "mcp-choice");
+			const box = el("input");
+			box.type = "checkbox";
+			box.value = conversation.mid;
+			box.checked = settings.picked.has(conversation.mid);
+			label.append(
+				box,
+				el("span", "", conversation.name),
+				el("span", "muted", KIND_LABEL[conversation.kind]),
+			);
+			item.append(label);
+			return item;
+		}),
+	);
+	if (matching.length > PICKER_LIMIT) {
+		ui.mcpChatOptions.append(
+			el("li", "muted", `${matching.length - PICKER_LIMIT} more: search to find them.`),
+		);
+	}
+	ui.mcpPicked.textContent = settings.picked.size
+		? `Picked: ${describeChats([...settings.picked])}`
+		: "Pick at least one chat.";
+}
+
+ui.mcpChatOptions.addEventListener("change", (event) => {
+	const box = /** @type {HTMLInputElement} */ (event.target);
+	if (box.checked) settings.picked.add(box.value);
+	else settings.picked.delete(box.value);
+	ui.mcpPicked.textContent = settings.picked.size
+		? `Picked: ${describeChats([...settings.picked])}`
+		: "Pick at least one chat.";
+});
+
+ui.mcpForm.addEventListener("submit", async (event) => {
+	event.preventDefault();
+	ui.mcpError.textContent = "";
+	const name = ui.mcpName.value.trim();
+	const scopes = [...ui.mcpForm.querySelectorAll('input[name="mcp-scope"]:checked')].map(
+		(box) => /** @type {HTMLInputElement} */ (box).value,
+	);
+	const some =
+		/** @type {HTMLInputElement} */ (ui.mcpForm.querySelector('input[name="mcp-chats"]:checked'))
+			.value === "some";
+	if (!name) return void (ui.mcpError.textContent = "Give the connection a name.");
+	if (!scopes.length) return void (ui.mcpError.textContent = "Choose what it may do.");
+	if (some && !settings.picked.size)
+		return void (ui.mcpError.textContent = "Pick at least one chat.");
+	ui.mcpCreate.disabled = true;
+	try {
+		const created =
+			/** @type {{ connection: McpConnection, token: string, url: string | null }} */ (
+				await api("/api/mcp/connections", {
+					method: "POST",
+					json: { name, scopes, chats: some ? [...settings.picked] : null },
+				})
+			);
+		showCreated(created);
+		ui.mcpForm.reset();
+		settings.picked.clear();
+		ui.mcpPicker.hidden = true;
+		await loadMcp();
+	} catch (error) {
+		ui.mcpError.textContent = error instanceof Error ? error.message : String(error);
+	} finally {
+		ui.mcpCreate.disabled = false;
+	}
+});
+
+/**
+ * Show the new connection's link once, with ready-to-paste setups for the
+ * common clients.
+ * @param {{ connection: McpConnection, token: string, url: string | null }} created
+ */
+function showCreated({ connection, token, url }) {
+	const link = url ?? `http://127.0.0.1:8788/mcp/${token}`;
+	const id =
+		connection.name
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-|-$/g, "") || "line";
+	const key = `line-${id}`.replace(/^line-line/, "line").slice(0, 40);
+	const snippets = [
+		{ title: "Link", text: link },
+		{ title: "Claude Code", text: `claude mcp add --transport http ${key} ${link}` },
+		{
+			title: "Codex · ~/.codex/config.toml",
+			text: `[mcp_servers.${key.replace(/-/g, "_")}]\nurl = "${link}"`,
+		},
+		{
+			title: "Other clients · JSON",
+			text: JSON.stringify({ mcpServers: { [key]: { type: "http", url: link } } }, null, 2),
+		},
+	];
+	ui.mcpSnippets.replaceChildren(
+		...snippets.map(({ title, text }) => {
+			const block = el("div", "mcp-snippet");
+			const bar = el("div", "mcp-snippet-bar");
+			const copy = el("button", "pill small", "Copy");
+			copy.type = "button";
+			copy.dataset.code = text;
+			copy.setAttribute("aria-label", `Copy ${title}`);
+			bar.append(el("span", "", title), copy);
+			const pre = el("pre");
+			pre.append(el("code", "", text));
+			block.append(bar, pre);
+			return block;
+		}),
+	);
+	ui.mcpCreated.hidden = false;
+	ui.mcpForm.hidden = true;
+	ui.mcpDone.focus();
+}
+
+ui.mcpSnippets.addEventListener("click", (event) => {
+	const button = /** @type {HTMLElement} */ (event.target).closest("button[data-code]");
+	if (button instanceof HTMLButtonElement) void copyCode(button);
+});
+ui.mcpDone.addEventListener("click", () => {
+	ui.mcpCreated.hidden = true;
+	ui.mcpSnippets.replaceChildren();
+	ui.mcpForm.hidden = false;
+});
 
 // ------------------------------------------------------------ media viewer
 

@@ -1,18 +1,25 @@
 import { test } from "vite-plus/test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request } from "node:http";
-import {
-	McpEndpoint,
-	type McpEndpointOptions,
-	parseMcpScopes,
-} from "../src/server/mcp-endpoint.ts";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { connectionsPath, McpConnectionStore } from "../src/server/mcp-connections.ts";
+import { McpEndpoint, type McpScope, parseMcpScopes } from "../src/server/mcp-endpoint.ts";
 import { loadWebAssets, WebServer } from "../src/server/web-server.ts";
 import { ALICIA, FAMILY, createFakeSession } from "./fake-session.ts";
 
 const WEB_TOKEN = "web-token-0123456789";
 const MCP_TOKEN = "mcp-token-0123456789";
 
-async function start(options: Partial<McpEndpointOptions> & { locked?: boolean } = {}) {
+interface StartOptions {
+	scopes?: Set<McpScope>;
+	chats?: string[];
+	writesPerMinute?: number;
+	locked?: boolean;
+}
+
+async function start(options: StartOptions = {}) {
 	const session = createFakeSession();
 	await session.service.load();
 	const server = new WebServer({
@@ -22,19 +29,24 @@ async function start(options: Partial<McpEndpointOptions> & { locked?: boolean }
 		assets: await loadWebAssets(),
 		version: "0.0.0",
 		heartbeatMs: 1000,
+		// Plain JSON with a Bearer token, so tests can call the settings API.
+		appEncryption: options.locked ?? false,
 	});
-	await server.listen(0, "127.0.0.1");
+	const webAddress = await server.listen(0, "127.0.0.1");
+	const store = new McpConnectionStore();
+	store.setFixed(MCP_TOKEN, options.scopes ?? new Set(["read"]), options.chats);
 	const audit: string[] = [];
 	const endpoint = new McpEndpoint({
 		bridge: server,
-		token: MCP_TOKEN,
-		scopes: new Set(["read"]),
+		authenticate: (token) => store.authenticate(token),
 		version: "0.0.0",
 		audit: (line) => audit.push(line),
-		...options,
+		...(options.writesPerMinute ? { writesPerMinute: options.writesPerMinute } : {}),
 	});
 	const address = await endpoint.listen(0, "127.0.0.1");
 	const url = `http://127.0.0.1:${address.port}/mcp`;
+	server.setMcp({ store, url });
+	const web = `http://127.0.0.1:${webAddress.port}`;
 	let id = 0;
 	async function rpc(method: string, params: unknown = {}) {
 		const response = await fetch(url, {
@@ -53,7 +65,7 @@ async function start(options: Partial<McpEndpointOptions> & { locked?: boolean }
 		await endpoint.close();
 		await server.close();
 	}
-	return { session, server, endpoint, url, rpc, call, audit, close };
+	return { session, server, endpoint, store, url, web, rpc, call, audit, close };
 }
 
 /** A raw request, so the Host and Origin headers can be anything. */
@@ -217,7 +229,10 @@ test("sends, reacts and marks as read only with the send scope, and audits it", 
 		assert.ok(!sent.isError, sent.content[0].text);
 		assert.equal(session.sent.length, 1);
 		assert.equal(session.sent[0]!.text, "on my way");
-		assert.match(audit.join("\n"), /MCP sent a message \(9 characters\) to Family/);
+		assert.match(
+			audit.join("\n"),
+			/MCP \(--mcp \(command line\)\) sent a message \(9 characters\) to Family/,
+		);
 		assert.doesNotMatch(audit.join("\n"), /on my way/);
 
 		const reacted = await call("line_react", { message: ref, reaction: "NICE" });
@@ -281,15 +296,115 @@ test("says the profile is locked until a browser unlocks it", async () => {
 	}
 });
 
-test("refuses a short token", () => {
-	assert.throws(
-		() =>
-			new McpEndpoint({
-				bridge: {} as never,
-				token: "short",
-				scopes: new Set(["read"]),
-				version: "0",
-			}),
-		/12 characters/,
-	);
+/** One JSON-RPC call to a URL that carries its token. */
+async function rpcAt(url: string, method: string, params: unknown = {}) {
+	const response = await fetch(url, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+	});
+	return {
+		status: response.status,
+		body: response.status === 200 ? ((await response.json()) as any) : undefined,
+	};
+}
+
+test("the settings API makes links with their own scopes and chats, and revokes them", async () => {
+	const { web, url, session, close } = await start();
+	const headers = { "Content-Type": "application/json", Authorization: `Bearer ${WEB_TOKEN}` };
+	try {
+		const initial = (await (await fetch(`${web}/api/mcp`, { headers })).json()) as any;
+		assert.equal(initial.available, true);
+		assert.equal(initial.url, url);
+		assert.equal(initial.connections.length, 1);
+		assert.equal(initial.connections[0].fixed, true);
+
+		const bad = await fetch(`${web}/api/mcp/connections`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ name: "x", scopes: ["write"], chats: null }),
+		});
+		assert.equal(bad.status, 400);
+
+		const made = await fetch(`${web}/api/mcp/connections`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ name: "Codex", scopes: ["read", "send"], chats: [FAMILY] }),
+		});
+		assert.equal(made.status, 201);
+		const created = (await made.json()) as any;
+		assert.match(created.token, /^wse_mcp_[A-Za-z0-9_-]{40,}$/);
+		assert.equal(created.url, `${url}/${created.token}`);
+		assert.equal(created.connection.tokenHash, undefined);
+
+		// The link alone is enough: no Authorization header.
+		const tools = await rpcAt(created.url, "tools/list");
+		assert.equal(tools.status, 200);
+		assert.equal(tools.body.result.tools.length, 8);
+		const status = await rpcAt(created.url, "tools/call", { name: "line_status", arguments: {} });
+		assert.equal(status.body.result.structuredContent.connection, "Codex");
+		const denied = await rpcAt(created.url, "tools/call", {
+			name: "line_send_message",
+			arguments: { chat: ALICIA, text: "hi" },
+		});
+		assert.equal(denied.body.result.isError, true);
+		const sent = await rpcAt(created.url, "tools/call", {
+			name: "line_send_message",
+			arguments: { chat: FAMILY, text: "from codex" },
+		});
+		assert.ok(!sent.body.result.isError, JSON.stringify(sent.body));
+		assert.equal(session.sent.at(-1)?.text, "from codex");
+
+		const listed = (await (await fetch(`${web}/api/mcp`, { headers })).json()) as any;
+		const entry = listed.connections.find((item: any) => item.id === created.connection.id);
+		assert.ok(entry.lastUsedAt > 0);
+		assert.equal(JSON.stringify(listed).includes(created.token), false);
+
+		const revoked = await fetch(`${web}/api/mcp/connections/${created.connection.id}`, {
+			method: "DELETE",
+			headers,
+		});
+		assert.equal(revoked.status, 204);
+		assert.equal((await rpcAt(created.url, "ping")).status, 401);
+		assert.equal((await rpcAt(`${url}/not-a-real-token-123`, "ping")).status, 401);
+	} finally {
+		await close();
+	}
+});
+
+test("keeps connections across restarts without storing their tokens", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "mcp-store-"));
+	try {
+		const path = connectionsPath(join(dir, "default.json"));
+		assert.equal(path, join(dir, "default.mcp.json"));
+		const store = new McpConnectionStore(path);
+		await store.load();
+		const { token, connection } = await store.create({
+			name: "Claude",
+			scopes: ["read"],
+			chats: null,
+		});
+		await assert.rejects(store.create({ name: "", scopes: ["read"] }), /name/);
+		await assert.rejects(
+			store.create({ name: "x", scopes: ["read"], chats: ["Family"] }),
+			/chat id/,
+		);
+
+		const file = await readFile(path, "utf8");
+		assert.equal(file.includes(token), false);
+		assert.match(file, /"tokenHash"/);
+
+		const reopened = new McpConnectionStore(path);
+		await reopened.load();
+		assert.equal(reopened.authenticate(token)?.name, "Claude");
+		assert.deepEqual([...reopened.authenticate(token)!.scopes], ["read"]);
+		assert.equal(reopened.authenticate(`${token}x`), undefined);
+		assert.equal(await reopened.revoke(connection.id), true);
+		await reopened.flush();
+		const again = new McpConnectionStore(path);
+		await again.load();
+		assert.equal(again.authenticate(token), undefined);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });

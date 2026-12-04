@@ -7,6 +7,7 @@ import { createServer as createTlsServer } from "node:https";
 import { isIP, type AddressInfo } from "node:net";
 import type { MessageReactionType } from "@evex-dev/linejs-types";
 import { CliError, errorMessage } from "../errors.ts";
+import { McpConnectionError, type McpConnectionStore } from "./mcp-connections.ts";
 import { extensionForMime } from "../files.ts";
 import type { Conversation } from "../tui/conversations.ts";
 import { MEDIA_CONTENT_TYPES } from "../tui/format.ts";
@@ -104,6 +105,11 @@ export interface WebServerOptions {
 	/** Fetch used for sticker images (tests replace it). */
 	fetch?: typeof fetch;
 	version: string;
+	/**
+	 * MCP connections the settings page manages, and the URL clients reach the
+	 * endpoint at (undefined when the endpoint is not running).
+	 */
+	mcp?: { store: McpConnectionStore; url: string | undefined };
 }
 
 /** LINE's public sticker CDN (the same URLs `TalkMessage.getStickerURL()` builds). */
@@ -420,10 +426,12 @@ export class WebServer {
 	#heartbeat?: NodeJS.Timeout;
 	#stopListening?: () => Promise<void>;
 	readonly #messageListeners = new Set<(message: LiveMessage) => void>();
+	#mcp: WebServerOptions["mcp"];
 
 	constructor(options: WebServerOptions) {
 		this.#options = options;
 		this.#service = options.service;
+		this.#mcp = options.mcp;
 		this.#tls = Boolean(options.tls);
 		this.#appEncryption = options.appEncryption ?? true;
 		if (!options.service && !options.unlock) {
@@ -451,6 +459,11 @@ export class WebServer {
 
 	get appEncryption(): boolean {
 		return this.#appEncryption;
+	}
+
+	/** Let the settings page manage MCP connections, once the endpoint's URL is known. */
+	setMcp(mcp: WebServerOptions["mcp"]): void {
+		this.#mcp = mcp;
 	}
 
 	/** True until a browser has unlocked the profile (unlock mode only). */
@@ -1033,6 +1046,7 @@ export class WebServer {
 				return { status: 204 };
 			}
 		}
+		if (resource === "mcp") return await this.#mcpRoute(request, id, action);
 		if (resource === "stickers" && id && !action && method === "GET") {
 			return await this.#sticker(id, url.searchParams.has("animated"));
 		}
@@ -1067,6 +1081,50 @@ export class WebServer {
 		const stream: Stream = { res, ...(session ? { session } : {}), sent: 0 };
 		this.#streams.add(stream);
 		req.on("close", () => this.#streams.delete(stream));
+	}
+
+	/**
+	 * The settings page's MCP connections: list them, make one (its token and
+	 * URL are in this one response only) and revoke one.
+	 */
+	async #mcpRoute(
+		request: ApiRequest,
+		collection: string | undefined,
+		id: string | undefined,
+	): Promise<ApiResult> {
+		const mcp = this.#mcp;
+		const { method } = request;
+		if (!collection && method === "GET") {
+			return {
+				status: 200,
+				json: {
+					available: Boolean(mcp?.url),
+					url: mcp?.url ?? null,
+					connections: mcp?.store.list() ?? [],
+				},
+			};
+		}
+		if (collection !== "connections" || !mcp) throw new HttpError(404, "Not found.");
+		if (!id && method === "POST") {
+			const body = await this.#readJson(request);
+			try {
+				const { connection, token } = await mcp.store.create(body);
+				return {
+					status: 201,
+					json: { connection, token, url: mcp.url ? `${mcp.url}/${token}` : null },
+				};
+			} catch (error) {
+				if (error instanceof McpConnectionError) throw new HttpError(400, error.message);
+				throw error;
+			}
+		}
+		if (id && method === "DELETE") {
+			if (!(await mcp.store.revoke(decodeURIComponent(id)))) {
+				throw new HttpError(404, "That connection no longer exists.");
+			}
+			return { status: 204 };
+		}
+		throw new HttpError(404, "Not found.");
 	}
 
 	// ------------------------------------------------------------ shared with MCP

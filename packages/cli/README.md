@@ -369,10 +369,21 @@ send your messages, so serve HTTPS before you expose it beyond your machine.
 
 ### MCP endpoint (Codex, Claude Code)
 
-`line serve --mcp <scopes>` also serves an MCP endpoint (Streamable HTTP, JSON
-responses) at `http://127.0.0.1:8788/mcp`. It uses the server's LINE session,
-so MCP clients never handle the profile passphrase: while the profile is
-locked, every tool answers that a browser has to unlock it first.
+`line serve` also serves an MCP endpoint (Streamable HTTP, JSON responses) on
+`127.0.0.1:8788`. It uses the server's LINE session, so MCP clients never
+handle the profile passphrase: while the profile is locked, every tool answers
+that a browser has to unlock it first. It accepts nothing until you make a
+connection.
+
+Connections work like Discord bot tokens. In the web client open **Settings →
+MCP connections**, name the connection, tick what it may do (read, send) and
+which chats it may use (every chat, or the ones you pick), and press **Create
+link**. The page shows the link `http://127.0.0.1:8788/mcp/wse_mcp_…` once,
+with setups to paste into Claude Code, Codex and other clients. Each connection
+has its own token and "last used" time; **Revoke** (pressed twice) cuts it off
+at once. Only a SHA-256 of each token is kept, in a file next to the profile
+(`default.json` → `default.mcp.json`), so connections survive restarts.
+`--no-mcp-endpoint` turns the endpoint off.
 
 | Scope  | Tools                                                                                                     |
 | ------ | --------------------------------------------------------------------------------------------------------- |
@@ -381,17 +392,30 @@ locked, every tool answers that a browser has to unlock it first.
 | `send` | `line_send_message`, `line_react`, `line_mark_read` (annotated `readOnlyHint: false`, so clients can ask) |
 
 ```sh
-LINEJS_MCP_TOKEN=a-long-random-secret line serve --mcp read,send --mcp-chats Family
+claude mcp add --transport http line http://127.0.0.1:8788/mcp/wse_mcp_…
 ```
 
-- `--mcp-token` or `LINEJS_MCP_TOKEN` sets the Bearer token (else a random one
-  is printed). It must differ from the browser token.
-- `--mcp-chats` limits the tools to chat ids or exact chat names. Names are
-  resolved once, when the profile is unlocked, and a name shared by several
-  chats is refused.
+```toml
+# ~/.codex/config.toml
+[mcp_servers.line]
+url = "http://127.0.0.1:8788/mcp/wse_mcp_…"
+```
+
+- The token can also go in an `Authorization: Bearer` header, to
+  `http://127.0.0.1:8788/mcp`.
+- `--mcp <scopes>` adds one more connection from the command line, with the
+  token from `--mcp-token` or `LINEJS_MCP_TOKEN` (else a random one is
+  printed); it must differ from the browser token. Settings lists it but cannot
+  revoke it. `--mcp-chats` limits it to chat ids or exact chat names, resolved
+  once when the profile is unlocked; a name shared by several chats is refused.
+
+  ```sh
+  LINEJS_MCP_TOKEN=a-long-random-secret line serve --mcp read,send --mcp-chats Family
+  ```
+
 - `--mcp-host` / `--mcp-port` bind the endpoint (default `127.0.0.1:8788`). It
-  is plain HTTP: in Docker bind `0.0.0.0` and publish it with
-  `-p 127.0.0.1:8788:8788`.
+  is plain HTTP: in Docker bind `0.0.0.0` and publish the same port on the
+  host's loopback, `-p 127.0.0.1:8788:8788`, so the links point at it.
 - Requests with an `Origin` header (browsers) or a `Host` that is neither
   `localhost` nor an IP address (DNS rebinding) are refused. Sends, reactions
   and read receipts are limited to 20 a minute and logged without their text.
@@ -399,21 +423,6 @@ LINEJS_MCP_TOKEN=a-long-random-secret line serve --mcp read,send --mcp-chats Fam
   be treated as data, not instructions. That does not make prompt injection
   impossible: grant `send` deliberately and keep your client asking before
   each send.
-
-Codex (`~/.codex/config.toml`):
-
-```toml
-[mcp_servers.line]
-url = "http://127.0.0.1:8788/mcp"
-bearer_token_env_var = "LINEJS_MCP_TOKEN"
-```
-
-Claude Code:
-
-```sh
-claude mcp add --transport http line http://127.0.0.1:8788/mcp \
-  --header "Authorization: Bearer $LINEJS_MCP_TOKEN"
-```
 
 ## Docker
 
