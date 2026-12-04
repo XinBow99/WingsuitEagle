@@ -118,7 +118,7 @@ fork，函式庫、CLI 和終端機版（TUI）都還在裡面。
 | `-Token <token>`                         | 指定登入 token（預設依序用 `LINEJS_WEB_TOKEN`、`secrets\web-token`）                                    |
 | `-NewToken`                              | 重新產生 `secrets\web-token`                                                                            |
 | `-NewCert`                               | 重新產生 `certs\` 裡的憑證                                                                              |
-| `-Mcp read` / `send` / `read,send`       | 多一條用 `secrets\mcp-token` 的固定 MCP 連線，見[接上 Codex 或 Claude Code](#接上-codex-或-claude-code) |
+| `-Mcp read,send,send_image`（擇需要的）  | 多一條用 `secrets\mcp-token` 的固定 MCP 連線，見[接上 Codex 或 Claude Code](#接上-codex-或-claude-code) |
 | `-McpChats <聊天室,…>`                   | 固定連線只能用這些聊天室（id 或完整名稱，預設全部）                                                     |
 | `-McpPort <n>`                           | MCP 連接埠（預設 8788，一律只開在 127.0.0.1）                                                           |
 | `-NewMcpToken`                           | 重新產生 `secrets\mcp-token`                                                                            |
@@ -234,22 +234,22 @@ New-Item -ItemType Directory -Force certs | Out-Null
 
 ### 常用參數
 
-| 參數                        | 說明                                                          |
-| --------------------------- | ------------------------------------------------------------- |
-| `--host` / `--port`         | 綁定位址（預設 `127.0.0.1:8787`）                             |
-| `--token`                   | 登入 token（或環境變數 `LINEJS_WEB_TOKEN`）                   |
-| `--tls-cert` / `--tls-key`  | 啟用 HTTPS（或 `LINEJS_WEB_TLS_CERT` / `LINEJS_WEB_TLS_KEY`） |
-| `--no-app-encryption`       | 關閉頁面內加密，只靠 HTTPS（不能和瀏覽器解鎖一起用）          |
-| `--unlock startup`          | 改成啟動時解鎖一次，見[在瀏覽器解鎖](#在瀏覽器解鎖)           |
-| `--passphrase-file`         | 只有 `--unlock startup` 會用到的密碼檔                        |
-| `--square`                  | 一併載入社群（OpenChat）                                      |
-| `--history <n>`             | 第一次打開聊天室時載入的訊息數（預設 50）                     |
-| `--no-mcp-endpoint`         | 關掉 MCP 端點（預設開著，只接受設定頁建立的連線）             |
-| `--mcp <scopes>`            | 多一條命令列的固定連線：`read`、`send` 或 `read,send`         |
-| `--mcp-chats <list>`        | 固定連線只能用這些聊天室（id 或完整名稱，逗號分隔）           |
-| `--mcp-token`               | 固定連線的 Bearer token（或 `LINEJS_MCP_TOKEN`）              |
-| `--mcp-host` / `--mcp-port` | MCP 綁定位址（預設 `127.0.0.1:8788`）                         |
-| `--no-legy-encrypted`       | 強制不走 LEGY 加密閘道（通常不需要，見[疑難排解](#疑難排解)） |
+| 參數                        | 說明                                                             |
+| --------------------------- | ---------------------------------------------------------------- |
+| `--host` / `--port`         | 綁定位址（預設 `127.0.0.1:8787`）                                |
+| `--token`                   | 登入 token（或環境變數 `LINEJS_WEB_TOKEN`）                      |
+| `--tls-cert` / `--tls-key`  | 啟用 HTTPS（或 `LINEJS_WEB_TLS_CERT` / `LINEJS_WEB_TLS_KEY`）    |
+| `--no-app-encryption`       | 關閉頁面內加密，只靠 HTTPS（不能和瀏覽器解鎖一起用）             |
+| `--unlock startup`          | 改成啟動時解鎖一次，見[在瀏覽器解鎖](#在瀏覽器解鎖)              |
+| `--passphrase-file`         | 只有 `--unlock startup` 會用到的密碼檔                           |
+| `--square`                  | 一併載入社群（OpenChat）                                         |
+| `--history <n>`             | 第一次打開聊天室時載入的訊息數（預設 50）                        |
+| `--no-mcp-endpoint`         | 關掉 MCP 端點（預設開著，只接受設定頁建立的連線）                |
+| `--mcp <scopes>`            | 多一條命令列的固定連線：`read`、`send`、`send_image`（逗號分隔） |
+| `--mcp-chats <list>`        | 固定連線只能用這些聊天室（id 或完整名稱，逗號分隔）              |
+| `--mcp-token`               | 固定連線的 Bearer token（或 `LINEJS_MCP_TOKEN`）                 |
+| `--mcp-host` / `--mcp-port` | MCP 綁定位址（預設 `127.0.0.1:8788`）                            |
+| `--no-legy-encrypted`       | 強制不走 LEGY 加密閘道（通常不需要，見[疑難排解](#疑難排解)）    |
 
 ## 加密
 
@@ -341,10 +341,11 @@ LINE 連線，所以 **AI 拿不到 profile 密碼**；profile 還鎖著時，�
    Codex、其他 MCP 用戶端各自可以直接貼上的設定。**連結只顯示這一次**，關掉就看
    不到了；忘了就撤銷，再建一條新的。
 
-| 權限 | 提供的工具                                                                                                                                                      |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Read | `line_status`、`line_list_chats`（聊天室清單）、`line_read_messages`（讀訊息，不會送出已讀）、`line_wait_for_messages`（等新訊息）、`line_view_image`（看圖片） |
-| Send | `line_send_message`（發訊息、回覆）、`line_react`（表情回應）、`line_mark_read`（送出已讀）                                                                     |
+| 權限          | 提供的工具                                                                                                                                                      |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Read          | `line_status`、`line_list_chats`（聊天室清單）、`line_read_messages`（讀訊息，不會送出已讀）、`line_wait_for_messages`（等新訊息）、`line_view_image`（看圖片） |
+| Send › Text   | `line_send_message`（發訊息、回覆）、`line_react`（表情回應）、`line_mark_read`（送出已讀）                                                                     |
+| Send › Images | `line_send_image`（傳圖片：PNG、JPEG、GIF、WebP，最大 5 MB，以 base64 傳入；後端會檢查檔頭）                                                                    |
 
 - 每個 AI 一條連結，各自有名稱、權限、聊天室範圍。清單上看得到每條最後使用的
   時間；按兩下 **Revoke** 就撤銷，那條連結會立刻失效（回 401）。
@@ -371,7 +372,7 @@ url = "<連結>"
 
 ### 用指令列建一條固定連線（舊方式）
 
-腳本的 `-Mcp read|send|read,send`（或 `line serve --mcp …`）還能用：它多接受一條
+腳本的 `-Mcp read,send,send_image`（任選、逗號分隔；或 `line serve --mcp …`）還能用：它多接受一條
 用 `secrets\mcp-token` 的固定連線，以 `Authorization: Bearer` 送出，設定頁會顯示
 它，但不能在那裡撤銷。`-McpChats` / `--mcp-chats` 可以給聊天室 id 或完整名稱；
 名稱只在解鎖後比對一次，之後就固定下來，同名的聊天室有好幾個時會被拒絕。

@@ -40,8 +40,8 @@ param(
 	[switch]$NewToken,
 	# Make a new certificate, e.g. after this computer's IP address changed.
 	[switch]$NewCert,
-	# Also accept the fixed connection in secrets\mcp-token, with these scopes: read, send or read,send.
-	[ValidateSet("read", "send", "read,send")]
+	# Also accept the fixed connection in secrets\mcp-token, with these scopes, comma-separated: read, send (text), send_image.
+	[ValidatePattern("^(read|send|send_image)(,(read|send|send_image))*$")]
 	[string]$Mcp,
 	# MCP port; always bound to 127.0.0.1.
 	[int]$McpPort = 8788,

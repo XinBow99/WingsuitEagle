@@ -385,11 +385,12 @@ at once. Only a SHA-256 of each token is kept, in a file next to the profile
 (`default.json` → `default.mcp.json`), so connections survive restarts.
 `--no-mcp-endpoint` turns the endpoint off.
 
-| Scope  | Tools                                                                                                     |
-| ------ | --------------------------------------------------------------------------------------------------------- |
-| always | `line_status`                                                                                             |
-| `read` | `line_list_chats`, `line_read_messages` (no read receipt), `line_wait_for_messages`, `line_view_image`    |
-| `send` | `line_send_message`, `line_react`, `line_mark_read` (annotated `readOnlyHint: false`, so clients can ask) |
+| Scope        | Tools                                                                                                           |
+| ------------ | --------------------------------------------------------------------------------------------------------------- |
+| always       | `line_status`                                                                                                   |
+| `read`       | `line_list_chats`, `line_read_messages` (no read receipt), `line_wait_for_messages`, `line_view_image`          |
+| `send`       | `line_send_message`, `line_react`, `line_mark_read` (annotated `readOnlyHint: false`, so clients can ask)       |
+| `send_image` | `line_send_image`: a PNG, JPEG, GIF or WebP picture of at most 5 MB, in base64; its type is read from its bytes |
 
 ```sh
 claude mcp add --transport http line http://127.0.0.1:8788/mcp/wse_mcp_…

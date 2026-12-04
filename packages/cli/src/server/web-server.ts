@@ -1206,6 +1206,14 @@ export class WebServer {
 		return entry ? this.#dto(entry) : undefined;
 	}
 
+	/** Send a picture that is already in memory (MCP line_send_image). */
+	async sendImage(mid: string, bytes: Buffer, type: string, filename: string): Promise<void> {
+		if (!MID_PATTERN.test(mid)) throw new HttpError(400, "Invalid chat id.");
+		const conversation = await this.#svc.conversationFor(mid);
+		const blob = new Blob([new Uint8Array(bytes)], { type });
+		await this.#svc.sendBlob(conversation, blob, filename);
+	}
+
 	async react(ref: number, type: MessageReactionType): Promise<void> {
 		const entry = this.#entry(String(ref));
 		if (!REACTIONS.includes(type)) throw new HttpError(400, "Unknown reaction.");

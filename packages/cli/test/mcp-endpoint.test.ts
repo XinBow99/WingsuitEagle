@@ -408,3 +408,58 @@ test("keeps connections across restarts without storing their tokens", async () 
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+test("sends pictures only with the send_image scope, checking their bytes", async () => {
+	const png = Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		Buffer.alloc(64, 1),
+	]).toString("base64");
+
+	const textOnly = await start({ scopes: new Set(["read", "send"]) });
+	try {
+		const { tools } = (await textOnly.rpc("tools/list")).result;
+		assert.equal(
+			tools.some((tool: { name: string }) => tool.name === "line_send_image"),
+			false,
+		);
+	} finally {
+		await textOnly.close();
+	}
+
+	const { rpc, call, session, audit, close } = await start({
+		scopes: new Set(["read", "send_image"]),
+	});
+	try {
+		const { tools } = (await rpc("tools/list")).result;
+		const tool = tools.find((item: { name: string }) => item.name === "line_send_image");
+		assert.equal(tool.annotations.readOnlyHint, false);
+		assert.equal(
+			tools.some((item: { name: string }) => item.name === "line_send_message"),
+			false,
+		);
+
+		const sent = await call("line_send_image", {
+			chat: FAMILY,
+			data: `data:image/png;base64,${png}`,
+			filename: "my diagram.svg",
+		});
+		assert.ok(!sent.isError, JSON.stringify(sent));
+		assert.equal(sent.structuredContent.type, "image/png");
+		assert.equal(session.uploads.length, 1);
+		assert.equal(session.uploads[0]!.to, FAMILY);
+		assert.equal(session.uploads[0]!.oType, "image");
+		assert.equal(session.uploads[0]!.filename, "my-diagram.png");
+		assert.match(audit.join("\n"), /sent a picture \(image\/png, 1 KB\) to Family/);
+
+		const fake = await call("line_send_image", {
+			chat: FAMILY,
+			data: Buffer.from("<svg></svg>").toString("base64"),
+		});
+		assert.equal(fake.isError, true);
+		const notBase64 = await call("line_send_image", { chat: FAMILY, data: "not base64!" });
+		assert.equal(notBase64.isError, true);
+		assert.equal(session.uploads.length, 1);
+	} finally {
+		await close();
+	}
+});

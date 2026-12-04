@@ -2057,6 +2057,16 @@ html:has(.viewer[open]) {
 	}
 }
 
+.mcp-group {
+	margin: 0.35rem 0 0;
+	font-size: 0.9rem;
+	font-weight: 600;
+}
+
+.mcp-sub {
+	margin-inline-start: 1.5rem;
+}
+
 .mcp-picker {
 	display: grid;
 	gap: 0.5rem;

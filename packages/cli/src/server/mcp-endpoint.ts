@@ -17,21 +17,28 @@ import type { McpGrant } from "./mcp-connections.ts";
 import type { ConversationDto, LiveMessage, MessageDto } from "./web-server.ts";
 import { REACTIONS } from "./web-server.ts";
 
-export type McpScope = "read" | "send";
-export const MCP_SCOPES: readonly McpScope[] = ["read", "send"];
+/**
+ * read: list chats, read messages, wait for new ones, view pictures.
+ * send: send text messages, react, mark as read.
+ * send_image: send pictures.
+ */
+export type McpScope = "read" | "send" | "send_image";
+export const MCP_SCOPES: readonly McpScope[] = ["read", "send", "send_image"];
 
-/** Parse "read", "send" or "read,send". */
+/** Parse a comma-separated list such as "read", "read,send" or "read,send,send_image". */
 export function parseMcpScopes(raw: string): Set<McpScope> {
 	const scopes = new Set<McpScope>();
 	for (const part of raw.split(",")) {
 		const scope = part.trim().toLowerCase();
 		if (!scope) continue;
 		if (!(MCP_SCOPES as readonly string[]).includes(scope)) {
-			throw new Error(`Unknown MCP scope "${part.trim()}"; use read, send or read,send.`);
+			throw new Error(
+				`Unknown MCP scope "${part.trim()}"; use read, send and send_image, separated by commas.`,
+			);
 		}
 		scopes.add(scope as McpScope);
 	}
-	if (!scopes.size) throw new Error("Give at least one MCP scope: read, send or read,send.");
+	if (!scopes.size) throw new Error("Give at least one MCP scope: read, send or send_image.");
 	return scopes;
 }
 
@@ -46,6 +53,7 @@ export interface LineBridge {
 		refresh?: boolean,
 	): Promise<{ conversation: ConversationDto; messages: MessageDto[] }>;
 	sendText(mid: string, text: string, replyTo?: number): Promise<MessageDto | undefined>;
+	sendImage(mid: string, bytes: Buffer, type: string, filename: string): Promise<void>;
 	react(ref: number, type: MessageReactionType): Promise<void>;
 	markRead(mid: string): Promise<void>;
 	media(ref: number): Promise<{ message: MessageDto; type: string; bytes: Buffer }>;
@@ -72,6 +80,10 @@ export interface McpEndpointOptions {
 const PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const LATEST_PROTOCOL_VERSION = PROTOCOL_VERSIONS.at(-1)!;
 const BODY_LIMIT = 1024 * 1024;
+/** Room for one picture in base64 (send_image). */
+const IMAGE_BODY_LIMIT = 8 * 1024 * 1024;
+/** Largest picture line_send_image accepts. */
+const SEND_IMAGE_LIMIT = 5 * 1024 * 1024;
 const RECENT_LIMIT = 500;
 const IMAGE_LIMIT = 4 * 1024 * 1024;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
@@ -194,6 +206,28 @@ const TOOLS: Tool[] = [
 				reply_to: { ...refProperty, description: "Reply to this message (same chat)." },
 			},
 			required: ["chat", "text"],
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "line_send_image",
+		title: "Send a picture on LINE",
+		description:
+			"Send a picture (PNG, JPEG, GIF or WebP, at most 5 MB) to a chat as the user. Pass the file's bytes in base64. It is delivered at once and cannot be unsent from here; make sure the user wants this picture sent.",
+		scope: "send_image",
+		readOnly: false,
+		inputSchema: {
+			type: "object",
+			properties: {
+				chat: chatProperty,
+				data: { type: "string", description: "The picture's bytes, base64-encoded." },
+				filename: {
+					type: "string",
+					maxLength: 100,
+					description: "Optional file name, such as diagram.png.",
+				},
+			},
+			required: ["chat", "data"],
 			additionalProperties: false,
 		},
 	},
@@ -428,7 +462,10 @@ export class McpEndpoint {
 		}
 		let payload: unknown;
 		try {
-			const body = await this.#readBody(req);
+			const body = await this.#readBody(
+				req,
+				grant.scopes.has("send_image") ? IMAGE_BODY_LIMIT : BODY_LIMIT,
+			);
 			payload = JSON.parse(body.toString("utf8"));
 		} catch (error) {
 			if (error instanceof RangeError) {
@@ -463,13 +500,13 @@ export class McpEndpoint {
 		res.end(JSON.stringify(body));
 	}
 
-	async #readBody(req: IncomingMessage): Promise<Buffer> {
-		if (Number(req.headers["content-length"] ?? 0) > BODY_LIMIT) throw new RangeError();
+	async #readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+		if (Number(req.headers["content-length"] ?? 0) > limit) throw new RangeError();
 		const chunks: Buffer[] = [];
 		let size = 0;
 		for await (const chunk of req) {
 			size += (chunk as Buffer).length;
-			if (size > BODY_LIMIT) throw new RangeError();
+			if (size > limit) throw new RangeError();
 			chunks.push(chunk as Buffer);
 		}
 		return Buffer.concat(chunks);
@@ -567,6 +604,8 @@ export class McpEndpoint {
 				return await this.#viewImage(grant, args);
 			case "line_send_message":
 				return await this.#sendMessage(grant, args);
+			case "line_send_image":
+				return await this.#sendImage(grant, args);
 			case "line_react":
 				return await this.#react(grant, args);
 			case "line_mark_read":
@@ -771,6 +810,37 @@ export class McpEndpoint {
 		return textResult({ sent: true, ...(sent ? { message: messageView(sent) } : {}) }, false);
 	}
 
+	async #sendImage(grant: McpGrant, args: Args): Promise<ToolResult> {
+		const mid = this.#chat(grant, args);
+		const data = string(args, "data", true)
+			.replace(/^data:[^,]*,/, "")
+			.replace(/\s+/g, "");
+		if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(data)) throw new ToolError("`data` is not base64.");
+		const bytes = Buffer.from(
+			data,
+			data.includes("-") || data.includes("_") ? "base64url" : "base64",
+		);
+		if (!bytes.length) throw new ToolError("The picture is empty.");
+		if (bytes.length > SEND_IMAGE_LIMIT) throw new ToolError("The picture is larger than 5 MB.");
+		// Trust the bytes, not a declared type.
+		const type = sniffImage(bytes);
+		if (!type) throw new ToolError("Send a PNG, JPEG, GIF or WebP picture.");
+		const extension = type.slice("image/".length).replace("jpeg", "jpg");
+		const given = typeof args.filename === "string" ? args.filename : "";
+		const base =
+			given
+				.replace(/\.[^.]*$/, "")
+				.replace(/[^\w.-]+/g, "-")
+				.slice(0, 60) || "image";
+		const filename = `${base}.${extension}`;
+		this.#spend(grant);
+		await this.#bridge.sendImage(mid, bytes, type, filename);
+		this.#options.audit?.(
+			`MCP (${grant.name}) sent a picture (${type}, ${Math.ceil(bytes.length / 1024)} KB) to ${this.#chatName(mid)} (${mid}).`,
+		);
+		return textResult({ sent: true, type, bytes: bytes.length }, false);
+	}
+
 	async #react(grant: McpGrant, args: Args): Promise<ToolResult> {
 		const message = this.#messageRef(grant, args);
 		const reaction = string(args, "reaction", true) as MessageReactionType;
@@ -792,4 +862,20 @@ export class McpEndpoint {
 		this.#options.audit?.(`MCP (${grant.name}) marked ${this.#chatName(mid)} (${mid}) as read.`);
 		return textResult({ read: true, chat: mid }, false);
 	}
+}
+
+/** The picture type its first bytes show, or undefined. */
+export function sniffImage(bytes: Buffer): string | undefined {
+	if (
+		bytes.length >= 8 &&
+		bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+	) {
+		return "image/png";
+	}
+	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+		return "image/jpeg";
+	const head = bytes.subarray(0, 12).toString("latin1");
+	if (head.startsWith("GIF87a") || head.startsWith("GIF89a")) return "image/gif";
+	if (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP") return "image/webp";
+	return undefined;
 }

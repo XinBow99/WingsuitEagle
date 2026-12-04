@@ -47,8 +47,8 @@ param(
 	[switch]$NewCert,
 	# Follow the container log after starting (Ctrl+C stops following, not the container).
 	[switch]$Follow,
-	# Also accept the fixed connection in secrets\mcp-token, with these scopes: read, send or read,send.
-	[ValidateSet("read", "send", "read,send")]
+	# Also accept the fixed connection in secrets\mcp-token, with these scopes, comma-separated: read, send (text), send_image.
+	[ValidatePattern("^(read|send|send_image)(,(read|send|send_image))*$")]
 	[string]$Mcp,
 	# MCP port, published on 127.0.0.1 only.
 	[int]$McpPort = 8788,

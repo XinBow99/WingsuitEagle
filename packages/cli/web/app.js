@@ -1382,6 +1382,8 @@ const settings = {
 	confirming: null,
 };
 const PICKER_LIMIT = 80;
+/** @type {Record<string, string>} */
+const SCOPE_LABEL = { read: "Read", send: "Send text", send_image: "Send images" };
 
 ui.settingsOpen.addEventListener("click", () => {
 	ui.mcpError.textContent = "";
@@ -1445,16 +1447,12 @@ function renderMcpList(connections) {
 			const item = el("li", "mcp-item");
 			const info = el("div", "mcp-info");
 			const title = el("p", "mcp-name", connection.name);
-			const sends = connection.scopes.includes("send");
-			const reads = connection.scopes.includes("read");
-			title.append(
-				" ",
-				el(
-					"span",
-					`mcp-badge${sends ? " send" : ""}`,
-					sends ? (reads ? "Read & send" : "Send only") : "Read only",
-				),
-			);
+			for (const scope of connection.scopes) {
+				title.append(
+					" ",
+					el("span", `mcp-badge${scope === "read" ? "" : " send"}`, SCOPE_LABEL[scope] ?? scope),
+				);
+			}
 			info.append(
 				title,
 				el(

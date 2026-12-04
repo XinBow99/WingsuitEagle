@@ -152,8 +152,8 @@ at startup instead and signs in with the token alone.
 server's LINE session, so the client never sees the profile passphrase. It
 accepts nothing until you make a connection in the web client: **Settings → MCP
 connections**, give it a name, tick `read` (list chats, read messages without
-read receipts, wait for new ones, show pictures) and/or `send` (send messages,
-react, mark as read), pick every chat or some, and press **Create link**. The
+read receipts, wait for new ones, show pictures) and/or, under Send, `send` (text messages,
+react, mark as read) and `send_image` (pictures), pick every chat or some, and press **Create link**. The
 link, `http://127.0.0.1:8788/mcp/wse_mcp_…`, is shown once; revoke it there at
 any time. Only a hash of each token is stored, next to the profile.
 
@@ -167,7 +167,7 @@ claude mcp add --transport http line http://127.0.0.1:8788/mcp/wse_mcp_…
 url = "http://127.0.0.1:8788/mcp/wse_mcp_…"
 ```
 
-`--mcp read|send|read,send` (with `--mcp-token` or `LINEJS_MCP_TOKEN`, and
+`--mcp read,send,send_image` (any of them; with `--mcp-token` or `LINEJS_MCP_TOKEN`, and
 optionally `--mcp-chats`) adds one fixed connection from the command line;
 `--no-mcp-endpoint` turns the endpoint off.
 

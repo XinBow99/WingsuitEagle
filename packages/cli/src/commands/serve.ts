@@ -117,7 +117,7 @@ const serveCommand: CommandSpec = {
 			type: "string",
 			valueName: "scopes",
 			description:
-				"Also accept one connection set up on the command line, with the token from --mcp-token or LINEJS_MCP_TOKEN: read (list chats, read messages, wait for new ones, view pictures), send (send messages, react, mark as read), or read,send.",
+				"Also accept one connection set up on the command line, with the token from --mcp-token or LINEJS_MCP_TOKEN: comma-separated scopes: read (list chats, read messages, wait for new ones, view pictures), send (send text messages, react, mark as read), send_image (send pictures).",
 		},
 		{
 			name: "mcp-port",

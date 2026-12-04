@@ -7,7 +7,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { McpScope } from "./mcp-endpoint.ts";
+import { MCP_SCOPES, type McpScope } from "./mcp-endpoint.ts";
 
 /** What one token may do. */
 export interface McpGrant {
@@ -161,11 +161,11 @@ export class McpConnectionStore {
 			throw new McpConnectionError(`Keep the name under ${NAME_LIMIT} characters.`);
 		}
 		if (!Array.isArray(input.scopes)) throw new McpConnectionError("Choose what it may do.");
-		const scopes = [...new Set(input.scopes)].filter(
-			(scope): scope is McpScope => scope === "read" || scope === "send",
+		const scopes = [...new Set(input.scopes)].filter((scope): scope is McpScope =>
+			(MCP_SCOPES as readonly unknown[]).includes(scope),
 		);
 		if (!scopes.length || scopes.length !== new Set(input.scopes).size) {
-			throw new McpConnectionError("Scopes are read and send.");
+			throw new McpConnectionError("Scopes are read, send and send_image.");
 		}
 		let chats: string[] | null = null;
 		if (input.chats !== null && input.chats !== undefined) {
@@ -184,7 +184,7 @@ export class McpConnectionStore {
 		const stored: StoredConnection = {
 			id: randomUUID(),
 			name,
-			scopes: (["read", "send"] as const).filter((scope) => scopes.includes(scope)),
+			scopes: MCP_SCOPES.filter((scope) => scopes.includes(scope)),
 			chats,
 			createdAt: Date.now(),
 			lastUsedAt: null,
