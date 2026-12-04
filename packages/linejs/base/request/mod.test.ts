@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { assert, test } from "vite-plus/test";
 import { assertRejects } from "../../test/assert.ts";
 import { BaseClient } from "../core/mod.ts";
@@ -101,4 +102,47 @@ test("request — an exception reply still throws", async () => {
 		base.request.request([], "isUseridAvailable", 4, false, "/S4"),
 	);
 	assert.match(error.message, /isUseridAvailable\(\/S4\)/);
+});
+
+function fakeJwt(payload: Record<string, unknown>): string {
+	const part = (value: string) => Buffer.from(value).toString("base64url");
+	return [part(JSON.stringify({ alg: "none" })), part(JSON.stringify(payload)), "sig"].join(".");
+}
+
+function gatewayDownClient(encrypted: boolean | "auto") {
+	const urls: string[] = [];
+	const reply = writeThrift([[10, 0, 42]], "getServerTime", Protocols[4]);
+	const base = new BaseClient({
+		device: "ANDROIDSECONDARY",
+		legy: { encrypted },
+		fetch: (request) => {
+			urls.push(request.url);
+			// The encrypted gateway refuses this account; the plain endpoint works.
+			if (request.url.endsWith("/enc")) return Promise.resolve(new Response(null, { status: 404 }));
+			return Promise.resolve(new Response(new Uint8Array(reply)));
+		},
+	});
+	base.authToken = fakeJwt({ ver: "3.1", scp: "LINE_AUTH" });
+	return { base, urls };
+}
+
+test("request — auto mode falls back to the plain endpoint when the LEGY gateway is 404", async () => {
+	const { base, urls } = gatewayDownClient("auto");
+	assert.strictEqual(await base.request.request([], "getServerTime", 4, false, "/S4"), 42);
+	assert.deepEqual(urls, ["https://gf.line.naver.jp/enc", "https://legy.line-apps.com/S4"]);
+
+	// The gateway is not asked again.
+	urls.length = 0;
+	assert.strictEqual(await base.request.request([], "getServerTime", 4, false, "/S4"), 42);
+	assert.deepEqual(urls, ["https://legy.line-apps.com/S4"]);
+});
+
+test("request — forced LEGY encryption does not fall back", async () => {
+	const { base, urls } = gatewayDownClient(true);
+	await assertRejects(
+		() => base.request.request([], "getServerTime", 4, false, "/S4"),
+		Error,
+		"status=404",
+	);
+	assert.deepEqual(urls, ["https://gf.line.naver.jp/enc"]);
 });

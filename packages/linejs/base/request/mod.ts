@@ -26,6 +26,8 @@ export class RequestClient {
 	endpoint: string;
 	userAgent: string;
 	#legyTransport?: LegyEncryptedTransport;
+	/** Set once the encrypted gateway answered 404 in "auto" mode. */
+	#legyUnavailable = false;
 	/**
 	 * x-line-application
 	 */
@@ -143,20 +145,31 @@ export class RequestClient {
 			body: Trequest,
 		});
 
-		const request = new Request(`https://${this.endpoint}${path}`, {
-			method: overrideMethod,
-			headers,
-			signal: AbortSignal.timeout(timeout),
-			// @ts-expect-error: will fix cuz typescript version change
-			body: Trequest,
-		});
-		const response = this.shouldUseLegyEncryptedRequest(path, headers)
-			? await this.legyTransport.fetch(request, this.client.fetch, {
+		const makeRequest = () =>
+			new Request(`https://${this.endpoint}${path}`, {
+				method: overrideMethod,
+				headers,
+				signal: AbortSignal.timeout(timeout),
+				// @ts-expect-error: will fix cuz typescript version change
+				body: Trequest,
+			});
+		const viaLegy = this.shouldUseLegyEncryptedRequest(path, headers);
+		let response = viaLegy
+			? await this.legyTransport.fetch(makeRequest(), this.client.fetch, {
 					application: this.systemType,
 					userAgent: this.userAgent,
 					endpoint: this.client.legy.endpoint,
 				})
-			: await this.client.fetch(request);
+			: await this.client.fetch(makeRequest());
+		if (viaLegy && response.status === 404 && this.client.legy.encrypted === "auto") {
+			// The encrypted gateway answers 404 for some accounts and device
+			// types while the plain endpoint serves them. In "auto" mode, use
+			// the plain endpoint from now on.
+			this.#legyUnavailable = true;
+			this.client.log("legyFallback", { methodName, status: response.status });
+			await response.body?.cancel();
+			response = await this.client.fetch(makeRequest());
+		}
 		const nextToken = response.headers.get("x-line-next-access");
 		if (nextToken) {
 			this.client.emit("update:authtoken", nextToken);
@@ -292,6 +305,7 @@ export class RequestClient {
 	private shouldUseLegyEncryptedRequest(path: string, headers: Record<string, string>): boolean {
 		const mode = this.client.legy.encrypted;
 		if (mode === false) return false;
+		if (mode === "auto" && this.#legyUnavailable) return false;
 		if (!headers["x-line-access"]) return false;
 		if (mode === true) return true;
 		return isLegyTalkPath(path) && shouldUseLegyEncryptedAccess(headers["x-line-access"]);
