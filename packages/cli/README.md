@@ -347,6 +347,16 @@ reaches them through `POST /api/rpc`. Scripts can call them directly with
 | `GET /api/messages/:ref/media`      | Media bytes (`?download` forces a download)                      |
 | `GET /api/stickers/:id`             | Sticker image from LINE's CDN, cached (`?animated` for APNG)     |
 
+Messages written in Markdown (HackMD flavour: line breaks kept, tables, task
+lists, `==mark==`, fenced code, `$math$` and `$$display math$$`) are laid out;
+other messages show exactly as before. The parser (`web/markdown.js`) builds
+DOM nodes, never HTML strings, links are http(s)/mailto only and show their
+real host, and image syntax becomes a link. KaTeX and highlight.js are loaded
+from `/vendor/` the first time a message needs them; they come from this
+package's dependencies, and without them math and code stay plain text.
+Pictures and videos open in a full-screen viewer (close at the top left;
+arrows, ←/→ or a swipe step through the chat's media and wrap around).
+
 The frontend follows the system light/dark preference. Enter sends (IME-safe:
 the Enter that confirms Chinese or Japanese input does not), Shift+Enter adds a
 line, `/` searches chats, Alt+↑/↓ switches chats, and files can be dropped on

@@ -40,6 +40,8 @@
 	"dependencies": {
 		"@evex-dev/linejs": "^3.6.7",
 		"@evex-dev/linejs-types": "^3.6.7",
+		"@highlightjs/cdn-assets": "^11.12.0",
+		"katex": "^0.19.1",
 		"uqr": "^0.1.3"
 	},
 	"devDependencies": {

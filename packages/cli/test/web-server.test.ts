@@ -108,6 +108,42 @@ async function jsonOf(response: Response): Promise<any> {
 	return await response.json();
 }
 
+test("serves the Markdown module and the on-demand KaTeX and highlight.js files", async () => {
+	const { server, origin } = await startServer();
+	try {
+		const csp = (await fetch(`${origin}/`)).headers.get("content-security-policy") ?? "";
+		assert.match(csp, /font-src 'self'/);
+		for (const [path, type] of [
+			["/markdown.js", /text\/javascript/],
+			["/vendor/katex/katex.mjs", /text\/javascript/],
+			["/vendor/katex/katex.min.css", /text\/css/],
+			["/vendor/katex/fonts/KaTeX_Main-Regular.woff2", /font\/woff2/],
+			["/vendor/highlight.min.js", /text\/javascript/],
+		] as const) {
+			const response = await fetch(`${origin}${path}`);
+			assert.equal(response.status, 200, path);
+			assert.match(response.headers.get("content-type") ?? "", type, path);
+			await response.arrayBuffer();
+		}
+		// Every font the stylesheet asks for first (woff2) is served.
+		const css = await (await fetch(`${origin}/vendor/katex/katex.min.css`)).text();
+		for (const [, font] of css.matchAll(/url\((fonts\/[^)]+\.woff2)\)/g)) {
+			assert.equal((await fetch(`${origin}/vendor/katex/${font}`)).status, 200, font);
+		}
+
+		// Assets carry an ETag, so a reload revalidates instead of refetching.
+		const first = await fetch(`${origin}/app.js`);
+		const etag = first.headers.get("etag");
+		assert.ok(etag);
+		await first.arrayBuffer();
+		const again = await fetch(`${origin}/app.js`, { headers: { "If-None-Match": etag } });
+		assert.equal(again.status, 304);
+		assert.equal((await again.arrayBuffer()).byteLength, 0);
+	} finally {
+		await server.close();
+	}
+});
+
 test("serves the frontend with a strict CSP and keeps the API behind the token", async () => {
 	const { server, origin } = await startServer();
 	try {

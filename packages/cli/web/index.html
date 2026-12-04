@@ -167,6 +167,22 @@
 					stroke-linecap="round"
 				/>
 			</symbol>
+			<symbol id="i-next" viewBox="0 0 24 24">
+				<path
+					d="M9 5l7 7-7 7"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2.2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				/>
+			</symbol>
+			<symbol id="i-play" viewBox="0 0 24 24">
+				<path
+					d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5Z"
+					fill="currentColor"
+				/>
+			</symbol>
 		</svg>
 
 		<main id="signin" class="signin" hidden>
@@ -356,6 +372,34 @@
 					<button value="ok" class="pill danger">Unsend</button>
 				</div>
 			</form>
+		</dialog>
+
+		<dialog id="viewer" class="viewer" aria-label="Photos and videos">
+			<div class="viewer-bar">
+				<button id="viewer-close" type="button" class="viewer-button" title="Close (Esc)">
+					<svg aria-hidden="true"><use href="#i-close" /></svg>
+					<span class="visually-hidden">Close</span>
+				</button>
+				<p id="viewer-count" class="viewer-count" aria-live="polite"></p>
+				<button id="viewer-download" type="button" class="viewer-button" title="Download">
+					<svg aria-hidden="true"><use href="#i-download" /></svg>
+					<span class="visually-hidden">Download</span>
+				</button>
+			</div>
+			<div id="viewer-stage" class="viewer-stage"></div>
+			<button
+				id="viewer-prev"
+				type="button"
+				class="viewer-button viewer-nav prev"
+				title="Previous (←)"
+			>
+				<svg aria-hidden="true"><use href="#i-back" /></svg>
+				<span class="visually-hidden">Previous</span>
+			</button>
+			<button id="viewer-next" type="button" class="viewer-button viewer-nav next" title="Next (→)">
+				<svg aria-hidden="true"><use href="#i-next" /></svg>
+				<span class="visually-hidden">Next</span>
+			</button>
 		</dialog>
 
 		<div id="toasts" class="toasts" role="region" aria-label="Notifications" popover="manual"></div>

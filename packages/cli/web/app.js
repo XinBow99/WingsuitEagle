@@ -5,6 +5,7 @@
 // When the server asks for it (the default), every API call, picture and event
 // travels through the encrypted channel in secure.js instead of plain JSON.
 
+import { hasMarkup, parseMarkdown, renderMarkdown } from "./markdown.js";
 import { ChannelError, encryptionAvailable, handshake, SecureChannel } from "./secure.js";
 
 /**
@@ -102,6 +103,13 @@ const ui = {
 	pickerButtons: $("reaction-buttons"),
 	confirm: /** @type {HTMLDialogElement} */ ($("confirm")),
 	confirmText: $("confirm-text"),
+	viewer: /** @type {HTMLDialogElement} */ ($("viewer")),
+	viewerStage: $("viewer-stage"),
+	viewerCount: $("viewer-count"),
+	viewerClose: $("viewer-close"),
+	viewerDownload: $("viewer-download"),
+	viewerPrev: $("viewer-prev"),
+	viewerNext: $("viewer-next"),
 	toasts: $("toasts"),
 	announcer: $("announcer"),
 };
@@ -355,6 +363,11 @@ function el(tag, className, text) {
 	return element;
 }
 
+/** Whether a modal dialog (unsend confirmation, media viewer) is open. */
+function modalOpen() {
+	return ui.confirm.open || ui.viewer.open;
+}
+
 /** @param {string} name @param {string} [className] */
 function icon(name, className) {
 	const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -465,7 +478,7 @@ function announce(text) {
  * @param {{ title: string, text?: string, seed?: string, open?: () => void, error?: boolean }} options
  */
 function toast(options) {
-	if (ui.confirm.open) return; // Never behind a modal dialog.
+	if (modalOpen()) return; // Never behind a modal dialog.
 	const item = el("div", `toast${options.error ? " error" : ""}`);
 	item.append(options.seed ? avatar(options.title, options.seed) : el("span"));
 	const text = el("div", "toast-text");
@@ -806,6 +819,114 @@ function joins(message, previous) {
 	);
 }
 
+/**
+ * A message's text. Text that uses Markdown (HackMD flavour) is laid out;
+ * everything else is shown as before, line breaks and links included.
+ * @param {Message} message @param {boolean} isLabel
+ * @returns {HTMLElement}
+ */
+function renderBody(message, isLabel) {
+	if (!isLabel && message.contentType === "NONE") {
+		const blocks = parseMarkdown(message.body);
+		if (hasMarkup(blocks)) {
+			const body = el("div", "post-body markdown");
+			body.append(renderMarkdown(blocks, { math: renderMath, code: highlightCode }));
+			return body;
+		}
+	}
+	const body = el("p", `post-body${isLabel ? " label" : ""}`);
+	body.append(linkify(message.body));
+	return body;
+}
+
+// ------------------------------------------------- math and code (on demand)
+
+const KATEX_URL = "/vendor/katex/katex.mjs";
+const KATEX_CSS = "/vendor/katex/katex.min.css";
+const HIGHLIGHT_URL = "/vendor/highlight.min.js";
+/** Longer code blocks are left uncoloured. */
+const HIGHLIGHT_LIMIT = 50_000;
+
+/** @type {Promise<any> | undefined} */
+let katexLoading;
+/** @type {Promise<any> | undefined} */
+let highlighterLoading;
+
+/** KaTeX and its stylesheet, loaded the first time a message has math. */
+function loadKatex() {
+	katexLoading ??= (async () => {
+		const sheet = el("link");
+		sheet.rel = "stylesheet";
+		sheet.href = KATEX_CSS;
+		document.head.append(sheet);
+		return (await import(KATEX_URL)).default;
+	})();
+	return katexLoading;
+}
+
+function loadHighlighter() {
+	highlighterLoading ??= import(HIGHLIGHT_URL).then((module) => module.default);
+	return highlighterLoading;
+}
+
+/**
+ * Typeset TeX in place. KaTeX builds DOM nodes itself (no HTML strings), and
+ * `trust: false` keeps \href, \url and friends from making links.
+ * @param {HTMLElement} node @param {string} tex @param {boolean} display
+ */
+function renderMath(node, tex, display) {
+	loadKatex().then(
+		(katex) => {
+			const holder = el(display ? "div" : "span");
+			katex.render(tex, holder, {
+				displayMode: display,
+				throwOnError: false,
+				output: "htmlAndMathml",
+				trust: false,
+				strict: "ignore",
+				maxSize: 20,
+				maxExpand: 500,
+			});
+			node.replaceChildren(...holder.childNodes);
+			node.classList.add("typeset");
+		},
+		() => {}, // Without KaTeX the TeX source stays.
+	);
+}
+
+/**
+ * Colour a code block. highlight.js only returns HTML strings, which the page's
+ * Trusted Types policy forbids, so its token tree is turned into spans instead.
+ * @param {HTMLElement} node @param {string} code @param {string} lang
+ */
+function highlightCode(node, code, lang) {
+	if (code.length > HIGHLIGHT_LIMIT) return;
+	loadHighlighter().then(
+		(hljs) => {
+			if (!hljs.getLanguage(lang)) return;
+			const root = hljs.highlight(code, { language: lang, ignoreIllegals: true })._emitter
+				?.rootNode;
+			if (root) node.replaceChildren(tokens(root));
+		},
+		() => {},
+	);
+}
+
+/** @param {{ children: Array<string | { scope?: string, children: any[] }> }} node */
+function tokens(node) {
+	const fragment = document.createDocumentFragment();
+	for (const child of node.children) {
+		if (typeof child === "string") {
+			fragment.append(child);
+		} else {
+			const span = el("span", child.scope ? `hl-${child.scope.split(".")[0]}` : "");
+			span.append(tokens(child));
+			fragment.append(span);
+		}
+	}
+	return fragment;
+}
+
 /** @param {Message} message @param {boolean} continued */
 function renderPost(message, continued) {
 	const item = el("li", `post${continued ? " continued" : ""}`);
@@ -832,8 +953,7 @@ function renderPost(message, continued) {
 		(message.media && ["IMAGE", "VIDEO", "AUDIO"].includes(message.contentType));
 	if (message.sticker) item.append(renderSticker(message));
 	if (!(isLabel && showsMedia)) {
-		const body = el("p", `post-body${isLabel ? " label" : ""}`);
-		body.append(linkify(message.body));
+		const body = renderBody(message, isLabel);
 		if (continued) {
 			// The head is hidden; keep the sender and time available to assistive tech.
 			body.prepend(
@@ -846,14 +966,29 @@ function renderPost(message, continued) {
 	if (message.media) {
 		const src = `/api/messages/${message.ref}/media`;
 		if (message.contentType === "IMAGE") {
+			// A button, so the picture opens in the viewer from the keyboard too.
+			const open = el("button", "post-media-open");
+			open.type = "button";
+			open.dataset.viewer = "image";
+			open.setAttribute("aria-label", `View image from ${message.sender}`);
 			const img = el("img", "post-media");
 			setSource(img, src);
 			img.alt = `Image from ${message.sender}`;
 			img.loading = "lazy";
 			img.decoding = "async";
-			item.append(img);
-		} else if (message.contentType === "VIDEO" || message.contentType === "AUDIO") {
-			item.append(renderPlayer(message.contentType === "VIDEO" ? "video" : "audio", src));
+			open.append(img);
+			item.append(open);
+		} else if (message.contentType === "VIDEO") {
+			// Videos play in the viewer; over the encrypted channel the whole file is
+			// decrypted first, so that waits for the click.
+			const open = el("button", "post-video");
+			open.type = "button";
+			open.dataset.viewer = "video";
+			open.append(icon("play", "post-video-play"), el("span", "", "Video"));
+			open.setAttribute("aria-label", `Play video from ${message.sender}`);
+			item.append(open);
+		} else if (message.contentType === "AUDIO") {
+			item.append(renderPlayer("audio", src));
 		}
 	}
 
@@ -1178,7 +1313,18 @@ function findMessage(ref) {
 }
 
 ui.messages.addEventListener("click", (event) => {
-	const button = /** @type {HTMLElement} */ (event.target).closest("button[data-action]");
+	const target = /** @type {HTMLElement} */ (event.target);
+	const media = target.closest("[data-viewer]");
+	if (media instanceof HTMLElement) {
+		openViewer(media);
+		return;
+	}
+	const copy = target.closest(".md-copy");
+	if (copy instanceof HTMLButtonElement) {
+		void copyCode(copy);
+		return;
+	}
+	const button = target.closest("button[data-action]");
 	if (!(button instanceof HTMLButtonElement)) return;
 	const post = /** @type {HTMLElement} */ (button.closest(".post"));
 	const message = findMessage(Number(post.dataset.ref));
@@ -1193,6 +1339,170 @@ ui.messages.addEventListener("click", (event) => {
 		void confirmUnsend(message);
 	} else if (action === "download") {
 		void downloadMedia(message);
+	}
+});
+
+/** @param {HTMLButtonElement} button */
+async function copyCode(button) {
+	try {
+		await navigator.clipboard.writeText(button.dataset.code ?? "");
+		button.textContent = "Copied";
+		window.setTimeout(() => (button.textContent = "Copy"), 1500);
+	} catch (error) {
+		showError(error);
+	}
+}
+
+// ------------------------------------------------------------ media viewer
+
+/**
+ * Full-screen viewer for the chat's pictures and videos, like Threads: close
+ * at the top left, arrows at the far left and right that wrap around, ←/→
+ * and swipes to step, Esc or a click beside the picture to close.
+ */
+const viewer = {
+	/** @type {HTMLElement[]} The chat's media tiles, in thread order. */
+	items: [],
+	index: 0,
+	/** Bumped on every step, so a slow decrypt cannot show a stale item. */
+	token: 0,
+	/** @type {Message | undefined} */
+	message: undefined,
+};
+
+/** @param {HTMLElement} tile */
+function openViewer(tile) {
+	viewer.items = [
+		.../** @type {NodeListOf<HTMLElement>} */ (ui.messages.querySelectorAll("[data-viewer]")),
+	];
+	viewer.index = Math.max(0, viewer.items.indexOf(tile));
+	const single = viewer.items.length < 2;
+	ui.viewerPrev.hidden = single;
+	ui.viewerNext.hidden = single;
+	if (!ui.viewer.open) ui.viewer.showModal();
+	void showViewerItem();
+}
+
+/** @param {number} delta */
+function stepViewer(delta) {
+	const count = viewer.items.length;
+	if (count < 2) return;
+	viewer.index = (viewer.index + delta + count) % count;
+	void showViewerItem();
+}
+
+/** The media path and message behind a tile in the thread. @param {HTMLElement} tile */
+function tileMessage(tile) {
+	const post = /** @type {HTMLElement | null} */ (tile.closest(".post"));
+	return findMessage(Number(post?.dataset.ref));
+}
+
+async function showViewerItem() {
+	const token = ++viewer.token;
+	const tile = viewer.items[viewer.index];
+	const message = tile ? tileMessage(tile) : undefined;
+	clearViewerStage();
+	if (!tile || !message) return;
+	viewer.message = message;
+	ui.viewerCount.textContent =
+		viewer.items.length > 1 ? `${viewer.index + 1} / ${viewer.items.length}` : "";
+	const path = `/api/messages/${message.ref}/media`;
+
+	if (tile.dataset.viewer === "image") {
+		const thumb = tile.querySelector("img");
+		const img = el("img", "viewer-media");
+		img.alt = thumb?.alt ?? "";
+		img.decoding = "async";
+		ui.viewerStage.append(img);
+		// The thumbnail already has the decrypted picture when it was on screen.
+		const src = thumb?.currentSrc || (await mediaUrl(path).catch(() => ""));
+		if (token !== viewer.token) return;
+		if (src) img.src = src;
+		else
+			ui.viewerStage.replaceChildren(el("p", "viewer-note", "This picture could not be loaded."));
+	} else {
+		const note = el("p", "viewer-note", state.channel ? "Decrypting video…" : "Loading video…");
+		ui.viewerStage.append(note);
+		try {
+			const src = await mediaUrl(path);
+			if (token !== viewer.token) return;
+			const video = el("video", "viewer-media");
+			video.controls = true;
+			video.playsInline = true;
+			video.src = src;
+			ui.viewerStage.replaceChildren(video);
+			video.play().catch(() => {});
+		} catch (error) {
+			if (token !== viewer.token) return;
+			note.textContent = "This video could not be loaded.";
+			showError(error);
+		}
+	}
+	preloadNeighbours();
+}
+
+/** Decrypt the pictures on either side, so stepping to them is instant. */
+function preloadNeighbours() {
+	if (!state.channel || viewer.items.length < 2) return;
+	for (const delta of [1, -1]) {
+		const count = viewer.items.length;
+		const tile = viewer.items[(viewer.index + delta + count) % count];
+		const message = tile?.dataset.viewer === "image" ? tileMessage(tile) : undefined;
+		if (message) mediaUrl(`/api/messages/${message.ref}/media`).catch(() => {});
+	}
+}
+
+function clearViewerStage() {
+	for (const video of ui.viewerStage.querySelectorAll("video")) video.pause();
+	ui.viewerStage.replaceChildren();
+}
+
+ui.viewerClose.addEventListener("click", () => ui.viewer.close());
+ui.viewerPrev.addEventListener("click", () => stepViewer(-1));
+ui.viewerNext.addEventListener("click", () => stepViewer(1));
+ui.viewerDownload.addEventListener("click", () => {
+	if (viewer.message) void downloadMedia(viewer.message);
+});
+ui.viewer.addEventListener("close", () => {
+	viewer.token++;
+	clearViewerStage();
+	viewer.items = [];
+	viewer.message = undefined;
+});
+// A click on the dark area around the picture closes, as on Threads.
+ui.viewer.addEventListener("click", (event) => {
+	if (swiped) {
+		swiped = false; // the click that ends a swipe
+		return;
+	}
+	if (event.target === ui.viewer || event.target === ui.viewerStage) ui.viewer.close();
+});
+ui.viewer.addEventListener("keydown", (event) => {
+	// A focused video keeps its own arrow keys for seeking.
+	if (/** @type {HTMLElement} */ (event.target).closest("video")) return;
+	if (event.key === "ArrowLeft") {
+		event.preventDefault();
+		stepViewer(-1);
+	} else if (event.key === "ArrowRight") {
+		event.preventDefault();
+		stepViewer(1);
+	}
+});
+// Swipe left or right on a touch screen.
+let swipeStart = /** @type {{ x: number, y: number } | null} */ (null);
+let swiped = false;
+ui.viewerStage.addEventListener("pointerdown", (event) => {
+	swiped = false;
+	swipeStart = event.pointerType === "touch" ? { x: event.clientX, y: event.clientY } : null;
+});
+ui.viewerStage.addEventListener("pointerup", (event) => {
+	if (!swipeStart) return;
+	const dx = event.clientX - swipeStart.x;
+	const dy = event.clientY - swipeStart.y;
+	swipeStart = null;
+	if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+		swiped = true;
+		stepViewer(dx < 0 ? 1 : -1);
 	}
 });
 
@@ -1446,7 +1756,7 @@ function clipboardFiles(data) {
 }
 
 document.addEventListener("paste", (event) => {
-	if (!state.active || ui.app.hidden || ui.confirm.open) return;
+	if (!state.active || ui.app.hidden || modalOpen()) return;
 	const target = /** @type {HTMLElement} */ (event.target);
 	// The search box and sign-in field keep normal paste behaviour.
 	if (target.closest("input:not([type=file])")) return;
@@ -1554,6 +1864,7 @@ ui.back.addEventListener("click", () => {
 
 // Global shortcuts: `/` searches, Alt+↑/↓ switches chats.
 document.addEventListener("keydown", (event) => {
+	if (modalOpen()) return;
 	const target = /** @type {HTMLElement} */ (event.target);
 	const typing = target.closest("input, textarea, [contenteditable]");
 	if (event.key === "/" && !typing && !event.ctrlKey && !event.metaKey) {

@@ -1,5 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { isIP, type AddressInfo } from "node:net";
@@ -58,6 +60,8 @@ const QUOTE_LIMIT = 140;
 export interface WebAsset {
 	type: string;
 	body: Buffer;
+	/** Strong validator, so a reload revalidates with a 304 instead of refetching. */
+	etag?: string;
 }
 
 export interface WebServerOptions {
@@ -144,19 +148,23 @@ const FRONTEND_FILES: Record<string, string> = {
 	"/": "index.html",
 	"/app.js": "app.js",
 	"/secure.js": "secure.js",
+	"/markdown.js": "markdown.js",
 	"/app.css": "app.css",
 	"/icon.svg": "icon.svg",
 };
 const CONTENT_TYPES: Record<string, string> = {
 	html: "text/html; charset=utf-8",
 	js: "text/javascript; charset=utf-8",
+	mjs: "text/javascript; charset=utf-8",
 	css: "text/css; charset=utf-8",
 	svg: "image/svg+xml",
+	woff2: "font/woff2",
 };
 const PAGE_CSP = [
 	"default-src 'none'",
 	"script-src 'self'",
 	"style-src 'self'",
+	"font-src 'self'",
 	"img-src 'self' blob:",
 	"media-src 'self' blob:",
 	"connect-src 'self'",
@@ -280,18 +288,54 @@ export async function loadWebAssets(directory?: URL): Promise<Map<string, WebAss
 		const assets = new Map<string, WebAsset>();
 		try {
 			for (const [path, file] of Object.entries(FRONTEND_FILES)) {
-				const extension = file.split(".").at(-1)!;
-				assets.set(path, {
-					type: CONTENT_TYPES[extension] ?? "application/octet-stream",
-					body: await readFile(new URL(file, base)),
-				});
+				addAsset(assets, path, file, await readFile(new URL(file, base)));
 			}
-			return assets;
 		} catch {
-			// Try the next location.
+			continue; // Try the next location.
 		}
+		await loadVendorAssets(assets);
+		return assets;
 	}
 	throw new CliError("NOT_FOUND", "The web frontend files were not found next to the CLI.");
+}
+
+/** @param file decides the content type by its extension */
+function addAsset(assets: Map<string, WebAsset>, path: string, file: string, body: Buffer): void {
+	const extension = file.split(".").at(-1)!;
+	assets.set(path, {
+		type: CONTENT_TYPES[extension] ?? "application/octet-stream",
+		body,
+		etag: `"${createHash("sha256").update(body).digest("base64url").slice(0, 27)}"`,
+	});
+}
+
+/**
+ * Libraries the page loads on demand, served from the CLI's own dependencies:
+ * KaTeX for $math$ and highlight.js for code blocks. They are optional; when
+ * one is missing, math and code are shown as plain text.
+ */
+async function loadVendorAssets(assets: Map<string, WebAsset>): Promise<void> {
+	const require = createRequire(import.meta.url);
+	const add = async (path: string, file: string) =>
+		addAsset(assets, path, file, await readFile(file));
+	try {
+		const dist = join(dirname(require.resolve("katex/package.json")), "dist");
+		await add("/vendor/katex/katex.mjs", join(dist, "katex.mjs"));
+		await add("/vendor/katex/katex.min.css", join(dist, "katex.min.css"));
+		// The stylesheet lists woff2 first, which every supported browser reads.
+		for (const font of await readdir(join(dist, "fonts"))) {
+			if (font.endsWith(".woff2"))
+				await add(`/vendor/katex/fonts/${font}`, join(dist, "fonts", font));
+		}
+	} catch {
+		// Without KaTeX, math stays as its TeX source.
+	}
+	try {
+		const root = dirname(require.resolve("@highlightjs/cdn-assets/package.json"));
+		await add("/vendor/highlight.min.js", join(root, "es", "highlight.min.js"));
+	} catch {
+		// Without highlight.js, code blocks are not coloured.
+	}
 }
 
 function digest(value: string): Buffer {
@@ -730,10 +774,16 @@ export class WebServer {
 		if (!asset || (req.method !== "GET" && req.method !== "HEAD")) {
 			throw new HttpError(404, "Not found.");
 		}
-		res.statusCode = 200;
 		res.setHeader("Content-Type", asset.type);
 		res.setHeader("Cache-Control", "no-cache");
+		if (asset.etag) res.setHeader("ETag", asset.etag);
 		if (asset.type.startsWith("text/html")) res.setHeader("Content-Security-Policy", PAGE_CSP);
+		if (asset.etag && req.headers["if-none-match"] === asset.etag) {
+			res.statusCode = 304;
+			res.end();
+			return;
+		}
+		res.statusCode = 200;
 		res.end(req.method === "HEAD" ? undefined : asset.body);
 	}
 
