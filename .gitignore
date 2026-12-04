@@ -16,3 +16,23 @@ decompiled/
 *.apk
 *.apkm
 scripts/__pycache__/
+
+# WingsuitEagle: never commit credentials, certificates or account data
+certs/
+*.pem
+*.key
+*.crt
+*.csr
+*.p12
+*.pfx
+.env.*
+!.env.example
+.linejs/
+linejs-data/
+*.profile.json
+qr*.png
+# local tool state and logs
+.claude/settings.local.json
+*.log
+.idea/
+Thumbs.db

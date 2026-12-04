@@ -1,1 +1,224 @@
-packages/linejs/README.md
+# WingsuitEagle
+
+**Based on [linejs](https://github.com/evex-dev/linejs) · 非官方 LINE 用戶端（Unofficial LINE client）**
+
+WingsuitEagle 是一個用瀏覽器操作 LINE 的網頁用戶端。**後端**負責跟 LINE
+溝通，**前端**只負責顯示。它建立在
+[linejs](https://github.com/evex-dev/linejs) 之上，這個 repo 是 linejs 的
+fork，函式庫、CLI 和終端機版（TUI）都還在裡面。
+
+<p align="center">
+  <img src="resources/wingsuiteagle/thread-light.png" width="49%" alt="淺色模式的對話串" />
+  <img src="resources/wingsuiteagle/thread-dark.png" width="49%" alt="深色模式的對話串" />
+</p>
+
+> 截圖用的都是假資料。
+
+> [!WARNING]
+> 這不是 LINE 官方的程式。用非官方用戶端登入，可能違反 LINE 的使用條款，
+> 帳號也有被限制的風險，請自行評估後再使用。
+
+## 功能
+
+- **對話串介面**：不模仿 LINE 的外觀，連續的訊息會用對話線串起來；跟著系統的
+  淺色／深色模式。
+- **即時訊息**：透過 Server-Sent Events 即時推送，通知不會擋住畫面。
+- **回覆**：每則回覆上方會標出它在回覆誰、原文是什麼，點一下就跳到原文。別人
+  回覆你的訊息會特別標示。
+- **貼圖**：顯示靜態和動態貼圖（系統開了「減少動態效果」時，動態貼圖會顯示
+  靜態版本）。
+- **圖片、影片、檔案**：可以直接 **Ctrl+V 貼上圖片**、拖放檔案，或用選檔視窗
+  挑檔案，送出前會先顯示預覽。
+- **回應與收回**：可以對訊息加表情回應，或收回自己送出的訊息。
+- **群組與社群（OpenChat）**：好友、群組、社群分開篩選，可以搜尋。
+- **鍵盤操作**：Enter 送出（中日文輸入法選字時的 Enter 不會誤送）、
+  Shift+Enter 換行、`/` 搜尋、Alt+↑/↓ 切換聊天室。
+- **兩層加密**：HTTPS，再加上頁面內的應用層加密，詳見[加密](#加密)。
+- **隱私**：網址不會顯示你正在看哪個聊天室（狀態存在 `history.state`），
+  媒體檔案以沙箱方式提供，頁面有嚴格的 CSP 和 Trusted Types。
+
+## 架構
+
+```
+瀏覽器（packages/cli/web）              後端（line serve）                LINE
+┌──────────────────────────┐   HTTPS    ┌─────────────────────────┐   Thrift   ┌──────┐
+│ 只負責顯示                │ ─────────▶ │ 保存 LINE 登入狀態        │ ─────────▶ │ LINE │
+│ index.html / app.js       │  加密 RPC   │ JSON API + SSE 即時推送   │            │      │
+│ secure.js（WebCrypto）    │ ◀───────── │ 貼圖、媒體代理            │ ◀───────── │      │
+└──────────────────────────┘            └─────────────────────────┘            └──────┘
+```
+
+- **後端**：`packages/cli/src/server/web-server.ts`，用
+  `packages/cli/src/tui/service.ts` 跟 LINE 溝通（和終端機版共用）。
+- **前端**：`packages/cli/web/`，純 HTML/CSS/JS，不需要打包工具；畫面上的所有
+  文字都用 `textContent` 寫入。
+
+## 快速開始（PowerShell）
+
+需要 Node.js 22.18 以上（或 24.11 以上）和 pnpm。
+
+```powershell
+pnpm install
+pnpm line auth login        # 第一次使用：掃 QR code 登入 LINE
+pnpm line serve             # 打開終端機印出的 http://127.0.0.1:8787/#token=… 網址
+```
+
+- token 放在網址的 `#` 後面，瀏覽器不會把它送到伺服器；頁面讀到後會立刻把它從
+  網址列清掉。
+- 想自己決定 token：`$env:LINEJS_WEB_TOKEN = "至少12個字元"`。設定之後終端機
+  不會印出 token，開啟頁面時手動輸入就好。
+
+### 從手機或其他電腦連線（HTTPS）
+
+```powershell
+# 產生自簽憑證（openssl 用 Git for Windows 內建的就行）
+New-Item -ItemType Directory -Force certs | Out-Null
+& "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey ec `
+  -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 `
+  -subj "/CN=localhost" -keyout certs\key.pem -out certs\cert.pem
+
+pnpm line serve --host 0.0.0.0 --tls-cert certs\cert.pem --tls-key certs\key.pem
+```
+
+`certs/` 已經在 `.gitignore` 裡，私鑰不會被提交。想讓手機信任憑證、不跳警告，
+可以改用 [mkcert](https://github.com/FiloSottile/mkcert) 產生。
+
+### Docker
+
+```powershell
+docker build -t wingsuiteagle .
+docker run --rm -it -v linejs-data:/data wingsuiteagle auth login    # 第一次登入
+
+docker run -d --name wingsuiteagle -p 8787:8787 -v linejs-data:/data `
+  -v "${PWD}\certs:/certs:ro" -e LINEJS_WEB_TOKEN=請改成你自己的token `
+  wingsuiteagle serve --host 0.0.0.0 --tls-cert /certs/cert.pem --tls-key /certs/key.pem
+```
+
+登入資料（auth token、E2EE 金鑰）存在 `linejs-data` 這個 volume 裡，請妥善保管。
+
+### 常用參數
+
+| 參數                       | 說明                                                          |
+| -------------------------- | ------------------------------------------------------------- |
+| `--host` / `--port`        | 綁定位址（預設 `127.0.0.1:8787`）                             |
+| `--token`                  | 登入 token（或環境變數 `LINEJS_WEB_TOKEN`）                   |
+| `--tls-cert` / `--tls-key` | 啟用 HTTPS（或 `LINEJS_WEB_TLS_CERT` / `LINEJS_WEB_TLS_KEY`） |
+| `--no-app-encryption`      | 關閉頁面內加密，只靠 HTTPS                                    |
+| `--square`                 | 一併載入社群（OpenChat）                                      |
+| `--history <n>`            | 第一次打開聊天室時載入的訊息數（預設 50）                     |
+| `--no-legy-encrypted`      | 強制不走 LEGY 加密閘道（通常不需要，見[疑難排解](#疑難排解)） |
+
+## 加密
+
+瀏覽器和後端之間有兩層加密，兩層各自獨立：
+
+1. **HTTPS**（`--tls-cert` / `--tls-key`）：保護連線本身，包括負責加密的
+   JavaScript。啟用後，登入 cookie 會變成 `__Host-…; Secure`。
+2. **頁面內加密**（預設開啟）：
+   - 登入時用 ECDH P-256 交換金鑰，再把 token 一起帶入 HKDF-SHA256 推導出
+     session key。**token 本身不會在網路上傳送**；不知道 token 的假伺服器無法
+     完成登入。
+   - 之後所有 API 呼叫都包成一個 AES-256-GCM 加密的 `POST /api/rpc`，連你在
+     讀哪個聊天室都看不出來；每個請求帶序號，防止重送。即時事件、圖片、貼圖也
+     都加密。
+   - session key 以「不可匯出」的 `CryptoKey` 存在 IndexedDB，重新整理不用再
+     輸入 token；登出時會刪除。
+
+頁面內加密的用途：如果 TLS 在中途被解開（例如經過反向代理、Cloudflare Tunnel、
+公司 proxy），中間那一層也只看得到密文。但它擋不住能竄改頁面本身的攻擊者，
+所以要搭配 HTTPS 使用。另外，瀏覽器只在 HTTPS 和 `localhost` 提供 WebCrypto，
+從其他裝置用純 HTTP 連線會無法登入。
+
+協定細節在 `packages/cli/src/server/secure-channel.ts`（伺服器端）和
+`packages/cli/web/secure.js`（瀏覽器端），兩邊必須一起修改。
+
+## 疑難排解
+
+| 現象                                                   | 原因與處理                                                                                          |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `status=404 method=getAllChatMids` / `getMessageBoxes` | LEGY 加密閘道拒絕了這個帳號。新版在 auto 模式下會自動改走一般端點；舊版請加 `--no-legy-encrypted`。 |
+| 登入頁顯示「the browser only allows that on HTTPS」    | 你用純 HTTP 從其他裝置連線。請加 `--tls-cert`/`--tls-key`，或使用 `--no-app-encryption`。           |
+| 重啟後要重新輸入 token                                 | 正常現象：後端的 session 只存在記憶體裡。                                                           |
+| 自己傳的圖片沒有馬上出現在對話裡                       | 要等 LINE 把訊息同步回來才會顯示。                                                                  |
+
+## 不想要後端？請 Claude 協助
+
+WingsuitEagle 預設需要一個後端，因為**瀏覽器不能直接連 LINE 的伺服器**：
+
+- LINE 的端點（`legy.line-apps.com` 等）不會回傳 CORS 標頭，瀏覽器裡的
+  `fetch` 會被擋下。
+- LINE 需要的部分標頭（例如 `User-Agent`）在瀏覽器裡不能自由設定。
+
+不過 linejs 本身可以在瀏覽器裡執行（參考 `example/browser`）。如果你不想另外
+跑一個後端，可以請 [Claude](https://claude.ai/code)（例如 Claude Code）幫你
+**把後端拿掉、把後端的邏輯搬到前端**。這件事要做的內容如下：
+
+1. **把後端搬進前端**：把 `packages/cli/src/server/web-server.ts` 和
+   `packages/cli/src/tui/service.ts` 的邏輯（登入、載入聊天室、歷史訊息、
+   收發訊息、即時輪詢、貼圖、媒體）改成在瀏覽器裡直接呼叫 linejs。
+2. **換掉資料流**：前端原本用 `fetch("/api/...")` 和 `EventSource`，改成直接
+   呼叫 linejs；`app.js` 的畫面程式碼大多可以保留。
+3. **處理登入狀態**：auth token 和 E2EE 金鑰原本存在後端的 profile，改成存在
+   瀏覽器（IndexedDB，最好加密保存），並在頁面上做 QR code 登入。
+4. **解決 CORS**，任選一種：
+   - **瀏覽器擴充功能**（Manifest V3，用 `host_permissions` 允許 LINE 的網域）
+     → 最接近「純前端」。
+   - **桌面或手機 App 外殼**（Tauri、Electron、Capacitor）→ 不受 CORS 限制。
+   - **最小的轉送 proxy**（例如 Cloudflare Worker）→ 只負責轉送、不保存任何
+     狀態，但嚴格來說還是一個伺服器。
+5. **移除不再需要的部分**：頁面內加密（`secure.js`、`/api/rpc`）、session
+   cookie、`line serve` 指令。
+
+可以直接把下面這段貼給 Claude：
+
+```text
+請幫我把 WingsuitEagle 改成不需要後端的版本。
+- 目前的後端在 packages/cli/src/server/web-server.ts 和 packages/cli/src/tui/service.ts，
+  前端在 packages/cli/web/。
+- 請把後端跟 LINE 溝通的邏輯搬到前端，在瀏覽器裡直接使用 linejs，
+  保留 app.js 現有的畫面與功能（聊天室清單、歷史訊息、即時訊息、回覆、貼圖、
+  圖片上傳、表情回應、收回）。
+- 用「瀏覽器擴充功能（Manifest V3）」解決 CORS。
+- auth token 和 E2EE 金鑰存在 IndexedDB，並提供 QR code 登入頁。
+- 移除 /api/rpc、secure.js 和 session cookie 這些只有前後端分離才需要的部分。
+- 先列出計畫和風險，等我確認後再開始改。
+```
+
+搬到前端前要先知道的取捨：
+
+- 登入憑證會存在瀏覽器裡，安全性取決於這個瀏覽器和擴充功能的權限。
+- 分頁關掉後就收不到訊息，因為沒有常駐的後端在輪詢。
+- 擴充功能只能用在支援的瀏覽器上；換電腦就要重新登入。
+
+## 專案結構
+
+| 路徑                         | 內容                                                     |
+| ---------------------------- | -------------------------------------------------------- |
+| `packages/cli/web/`          | WingsuitEagle 前端（HTML/CSS/JS、`secure.js`）           |
+| `packages/cli/src/server/`   | 後端：`web-server.ts`、`secure-channel.ts`               |
+| `packages/cli/src/tui/`      | 跟 LINE 溝通的 `ChatService`，以及終端機版（`line tui`） |
+| `packages/cli/src/commands/` | CLI 指令（`serve`、`tui`、`messages`…）                  |
+| `packages/linejs/`           | linejs 函式庫（上游）                                    |
+| `packages/types/`            | LINE 型別定義（上游）                                    |
+| `Dockerfile`                 | 兩階段建置；執行環境是 `node:24-alpine`                  |
+
+CLI 的完整說明（API 路由、所有指令、MCP server）在
+[`packages/cli/README.md`](packages/cli/README.md)；linejs 函式庫本身的說明在
+[`packages/linejs/README.md`](packages/linejs/README.md)。
+
+## 開發
+
+```powershell
+pnpm test                   # 所有套件的測試
+pnpm run check              # 格式、lint、型別檢查
+pnpm line tui               # 終端機版
+```
+
+`packages/cli/test/web-server.test.ts` 會拿真的 `web/secure.js` 去跟後端握手，
+並用程式產生的自簽憑證測試 HTTPS，所以不需要安裝 openssl。
+
+## 授權與致謝
+
+- 以 MIT 授權釋出，詳見 [LICENSE](LICENSE)。
+- linejs 由 [Evex Developers](https://github.com/evex-dev/linejs) 開發；
+  WingsuitEagle 是在它之上加入的網頁用戶端、終端機版和相關修正。
