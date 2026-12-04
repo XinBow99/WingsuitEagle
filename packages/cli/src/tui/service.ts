@@ -492,7 +492,9 @@ export class ChatService {
 
 	/** Mark a chat read up to its newest known message. Returns false if none. */
 	async markRead(chatMid: string): Promise<boolean> {
-		const last = this.lastEntry(chatMid);
+		// A read receipt acknowledges someone else's message: LINE answers
+		// ILLEGAL_ARGUMENT when it names one of our own (such as a reply just sent).
+		const last = this.#logs.get(chatMid)?.findLast((entry) => !entry.mine && entry.id);
 		this.book.markRead(chatMid);
 		if (!last) return false;
 		await last.handle.message.read();

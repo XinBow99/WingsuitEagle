@@ -245,6 +245,16 @@ test("sends, reacts and marks as read only with the send scope, and audits it", 
 			session.calls.map((entry) => entry.method),
 			["react", "sendChatChecked"],
 		);
+		// The receipt names the newest message from someone else, never the one
+		// just sent: LINE refuses our own with ILLEGAL_ARGUMENT.
+		const receipt = session.calls.at(-1)!.request.lastMessageId;
+		const mine = session.service.messages(FAMILY).filter((entry) => entry.mine);
+		assert.ok(mine.length > 0);
+		assert.ok(!mine.some((entry) => entry.id === receipt), String(receipt));
+		assert.ok(
+			session.service.messages(FAMILY).some((entry) => !entry.mine && entry.id === receipt),
+			String(receipt),
+		);
 		// Three writes used: the fourth in this minute is refused.
 		const limited = await call("line_send_message", { chat: FAMILY, text: "again" });
 		assert.equal(limited.isError, true);
