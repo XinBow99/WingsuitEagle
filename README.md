@@ -57,12 +57,61 @@ fork，函式庫、CLI 和終端機版（TUI）都還在裡面。
 
 有兩種跑法，選一種就好。指令都是 PowerShell，請在 repo 根目錄執行。
 
-|              | 不用 Docker                          | Docker                                         |
-| ------------ | ------------------------------------ | ---------------------------------------------- |
-| 需要安裝     | Node.js 22.18+（或 24.11+）、pnpm    | Docker Desktop                                 |
-| 登入資料存在 | `%USERPROFILE%\.linejs\default.json` | volume `linejs-data` 裡的 `/data/default.json` |
-| profile 密碼 | 每次開網頁時在瀏覽器輸入             | 每次開網頁時在瀏覽器輸入（容器裡不放密碼）     |
-| 適合         | 自己電腦上用、開發                   | 放在伺服器或 NAS 上長期跑                      |
+|              | 不用 Docker                             | Docker                                         |
+| ------------ | --------------------------------------- | ---------------------------------------------- |
+| 需要安裝     | Node.js 22.18+、24.11+ 或 26+、pnpm     | Docker Desktop                                 |
+| 登入資料存在 | `%USERPROFILE%\.linejs\default.json`    | volume `linejs-data` 裡的 `/data/default.json` |
+| profile 密碼 | 每次開網頁時在瀏覽器輸入                | 每次開網頁時在瀏覽器輸入（容器裡不放密碼）     |
+| 適合         | 自己電腦上用、開發                      | 放在伺服器或 NAS 上長期跑                      |
+| 啟動腳本     | `scripts\wingsuiteagle\start-local.ps1` | `scripts\wingsuiteagle\start-docker.ps1`       |
+
+### 用腳本啟動（推薦）
+
+兩個腳本會把下面[方式一](#方式一不用-docker)、[方式二](#方式二docker)的步驟
+都做完：
+
+```powershell
+# 不用 Docker（pnpm）：在這個視窗跑後端，Ctrl+C 停止
+.\scripts\wingsuiteagle\start-local.ps1
+
+# Docker：建立並啟動容器，在背景執行，開機後 Docker Desktop 會自動重啟它
+.\scripts\wingsuiteagle\start-docker.ps1
+
+# 加上 -Lan：讓手機和其他電腦也能連（區網、Tailscale）
+.\scripts\wingsuiteagle\start-local.ps1 -Lan
+.\scripts\wingsuiteagle\start-docker.ps1 -Lan
+```
+
+腳本會依序：
+
+1. 檢查環境。pnpm 版檢查 Node.js 和 pnpm，沒有 `node_modules` 時先執行
+   `pnpm install`；Docker 版檢查 Docker 有沒有在跑，沒有 image 時先 build。
+2. 還沒有 profile 的話，先執行 `auth login`：設定 profile 密碼，再用手機掃 QR code。
+3. 預設開 HTTPS。`certs\` 裡沒有憑證時，用 Git for Windows 內建的 openssl 產生
+   自簽憑證，涵蓋 `localhost` 和這台電腦目前的區網、Tailscale IP。之後 IP 變了，
+   腳本會提醒你加 `-NewCert` 重新產生。
+4. 準備登入 token。第一次會隨機產生一組存進 `secrets\web-token`，之後重啟都用
+   同一組；token 透過環境變數交給後端，不會出現在指令列上。
+5. 印出可以開的網址（帶著 `#token=…`），然後啟動。打開網址後輸入 profile 密碼。
+
+| 參數                                     | 說明                                                                             |
+| ---------------------------------------- | -------------------------------------------------------------------------------- |
+| `-Lan`                                   | 綁定所有網卡，讓其他裝置連線（預設只給這台電腦用）                               |
+| `-NoTls`                                 | 改用純 HTTP（其他裝置會因為沒有 WebCrypto 而無法登入）                           |
+| `-Port <n>`                              | 連接埠（預設 8787）                                                              |
+| `-Square`                                | 一併載入社群（OpenChat）                                                         |
+| `-Token <token>`                         | 指定登入 token（預設依序用 `LINEJS_WEB_TOKEN`、`secrets\web-token`）             |
+| `-NewToken`                              | 重新產生 `secrets\web-token`                                                     |
+| `-NewCert`                               | 重新產生 `certs\` 裡的憑證                                                       |
+| `-Build`（Docker）                       | 重新 build image，`git pull` 之後用                                              |
+| `-Follow`（Docker）                      | 啟動後持續顯示容器 log（Ctrl+C 只停止顯示，不會停掉容器）                        |
+| `-Name` / `-Image` / `-Volume`（Docker） | 容器、image、volume 名稱（預設 `wingsuiteagle`、`wingsuiteagle`、`linejs-data`） |
+
+- 更新程式：`git pull` 之後，pnpm 版直接重跑；Docker 版加 `-Build` 重跑。
+- 停止 Docker 版：`docker stop wingsuiteagle`。
+- 執行原則擋住腳本（「因為這個系統上已停用指令碼執行」）時，改用
+  `powershell -ExecutionPolicy Bypass -File scripts\wingsuiteagle\start-local.ps1`。
+- 想查看 token：`Get-Content secrets\web-token`。
 
 ### 方式一：不用 Docker
 
@@ -149,12 +198,16 @@ Remove-Item secrets\profile-passphrase
 
 ### 產生 HTTPS 憑證
 
+啟動腳本會自動產生，下面是手動的做法。`subjectAltName` 要列出所有會用來連線的
+位址，瀏覽器才會接受；`192.168.0.10` 請換成這台電腦的 IP（`ipconfig` 可以查）。
+
 ```powershell
 # openssl 用 Git for Windows 內建的就行
 New-Item -ItemType Directory -Force certs | Out-Null
 & "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey ec `
-  -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 `
-  -subj "/CN=localhost" -keyout certs\key.pem -out certs\cert.pem
+  -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj "/CN=localhost" `
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:192.168.0.10" `
+  -keyout certs\key.pem -out certs\cert.pem
 ```
 
 自簽憑證會讓瀏覽器跳警告。想讓手機信任、不跳警告，可以改用
