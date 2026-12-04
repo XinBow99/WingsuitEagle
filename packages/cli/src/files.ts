@@ -28,6 +28,20 @@ export function mimeFromFilename(filename: string): string {
 	return MIME_BY_EXTENSION[extname(filename).toLowerCase()] ?? "application/octet-stream";
 }
 
+/** File extension (without the dot) for a downloaded blob's MIME type. */
+export function extensionForMime(type: string): string {
+	const map: Record<string, string> = {
+		"image/jpeg": "jpg",
+		"image/png": "png",
+		"image/gif": "gif",
+		"video/mp4": "mp4",
+		"audio/mp4": "m4a",
+		"audio/mpeg": "mp3",
+		"application/pdf": "pdf",
+	};
+	return map[type] ?? "bin";
+}
+
 export function resolveInputPath(path: string, cwd: string): string {
 	return path === "-" ? "-" : resolve(cwd, path);
 }

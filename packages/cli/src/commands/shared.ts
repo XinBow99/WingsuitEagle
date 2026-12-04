@@ -113,11 +113,46 @@ export async function fetchTalkMessages(
 	chatMid: string,
 	limit: number,
 ): Promise<TalkMessage[]> {
-	if (!isUserMid(chatMid)) {
-		const chat = await client.getChat(chatMid);
-		return chat.fetchMessages(limit);
+	if (messageBoxesUnavailable.has(client))
+		return await fetchRecentTalkMessages(client, chatMid, limit);
+	try {
+		if (!isUserMid(chatMid)) {
+			const chat = await client.getChat(chatMid);
+			return await chat.fetchMessages(limit);
+		}
+		return await fetchUserTalkMessages(client, chatMid, limit);
+	} catch (error) {
+		// Some accounts and device types get HTTP 404 for getMessageBoxes.
+		// getRecentMessagesV2 reads a box by its chat mid without that lookup.
+		let messages: TalkMessage[];
+		try {
+			messages = await fetchRecentTalkMessages(client, chatMid, limit);
+		} catch {
+			throw error;
+		}
+		if (/status=404\b/.test(errorText(error))) messageBoxesUnavailable.add(client);
+		return messages;
 	}
-	return fetchUserTalkMessages(client, chatMid, limit);
+}
+
+/** Clients whose server answered getMessageBoxes with HTTP 404: skip it from then on. */
+const messageBoxesUnavailable = new WeakSet<Client>();
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** The newest `limit` messages of a talk chat in one call (no message-box lookup). */
+export async function fetchRecentTalkMessages(
+	client: Client,
+	chatMid: string,
+	limit: number,
+): Promise<TalkMessage[]> {
+	const raws = await client.base.talk.getRecentMessagesV2({
+		messageBoxId: chatMid,
+		messagesCount: limit,
+	});
+	return await Promise.all(raws.map((raw) => TalkMessage.fromRawTalk(raw, client)));
 }
 
 export function chatSummary(chat: Chat, includeRaw = false): Record<string, unknown> {

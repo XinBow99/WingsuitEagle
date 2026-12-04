@@ -121,3 +121,62 @@ test("fetchTalkMessages keeps the getChat path for group mids", async () => {
 	assert.equal(fetchedLimit, 5);
 	assert.equal(messages.length, 1);
 });
+
+function boxlessClient(
+	recent: (request: { messageBoxId: string; messagesCount: number }) => unknown,
+) {
+	const calls: string[] = [];
+	const client = {
+		async getChat() {
+			calls.push("getChat");
+			return {
+				async fetchMessages() {
+					calls.push("fetchMessages");
+					throw new Error(
+						"Request internal failed: status=404 method=getMessageBoxes bodyLength=0",
+					);
+				},
+			};
+		},
+		base: {
+			talk: {
+				async getMessageBoxes(): Promise<never> {
+					calls.push("getMessageBoxes");
+					throw new Error(
+						"Request internal failed: status=404 method=getMessageBoxes bodyLength=0",
+					);
+				},
+				async getRecentMessagesV2(request: { messageBoxId: string; messagesCount: number }) {
+					calls.push(`getRecentMessagesV2:${request.messageBoxId}:${request.messagesCount}`);
+					return recent(request);
+				},
+			},
+		},
+	} as never as Client;
+	return { client, calls };
+}
+
+const recentRaw = [
+	{ id: "501", deliveredTime: 300, contentType: "NONE", contentMetadata: {}, text: "recent" },
+];
+
+test("fetchTalkMessages falls back to getRecentMessagesV2 when getMessageBoxes is 404", async () => {
+	const { client, calls } = boxlessClient(() => recentRaw);
+	const user = await fetchTalkMessages(client, "u-user", 10);
+	assert.equal(user.length, 1);
+	assert.equal(user[0].raw.id, "501");
+	assert.deepEqual(calls, ["getMessageBoxes", "getRecentMessagesV2:u-user:10"]);
+
+	// After a 404 the message-box path is skipped, for groups as well.
+	calls.length = 0;
+	const group = await fetchTalkMessages(client, "c-group", 5);
+	assert.equal(group.length, 1);
+	assert.deepEqual(calls, ["getRecentMessagesV2:c-group:5"]);
+});
+
+test("fetchTalkMessages reports the original error when the fallback fails too", async () => {
+	const { client } = boxlessClient(() => {
+		throw new Error("fallback failed");
+	});
+	await assert.rejects(() => fetchTalkMessages(client, "u-user", 10), /status=404/);
+});

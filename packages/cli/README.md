@@ -25,6 +25,7 @@ line contacts list
 line chats list
 line chats messages c... -n 20
 line chats send c... "Hello from linejs"
+line tui                       # interactive chat: /list, /open 1, type to send
 line listen --square
 ```
 
@@ -126,6 +127,7 @@ Run `line commands` or `line commands --json` for the full command list.
 - **api**: `services`, `methods`, `call` — raw access to every public LINEJS
   service method
 - **listen**: stream talk/OpenChat events
+- **tui**: interactive chat client (LINE in the terminal)
 - **mcp**: run the MCP server over stdio
 
 Examples:
@@ -172,6 +174,165 @@ line listen --events --count 5
 
 With `--json`, each event is one JSON line (NDJSON), followed by a summary
 object. Press Ctrl+C to stop.
+
+## Interactive chat
+
+`line tui` is LINE in the terminal, laid out like [k9s](https://k9scli.io):
+
+```text
+ Account: Me                 <enter> Open     <1> Friends      _     ___ _   _ _____
+ MID:     u1234…             </> Filter       <2> Groups      | |   |_ _|  | | ____|
+ Profile: default            <:> Command      <3> OpenChat    | |    | ||  | |  _|
+ Device:  ANDROIDSECONDARY   <0> All          <?> Help        | |___ | || |  | |___
+ Unread:  1 / 42 chats       <ctrl-r> Reload  <ctrl-c> Quit   |_____|___|_| _|_____|
+┌──────────────────────────────── Chats(all)[42] ─────────────────────────────────┐
+│ NAME                 TYPE      UNREAD LAST         PREVIEW                       │
+│ Alicia               friend         1 09:05        yo                            │
+│ 家族群組             group            09:00        今晚回家吃飯嗎？              │
+└──────────────────────────────────────────────────────────────────────────────────┘
+ <chats>                                                     [Alicia] Alicia: yo
+```
+
+```sh
+line tui                                  # friends and groups
+line tui --square                         # also OpenChats
+line tui --open "Family" --history 100
+```
+
+| Where      | Keys                                                                                                                                                  |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anywhere   | `:` command, `?` help, `esc` back/cancel, `ctrl-r` reload, `ctrl-c` or `:q` quit                                                                      |
+| Chats      | `j`/`k` or arrows move, `g`/`G` top/bottom, `enter` open, `/` filter, `0`-`3` all/friends/groups/OpenChat                                             |
+| Chat       | `i` write, `j`/`k` select a message, `r` reply, `e` react, `d` download media, `u` unsend (yours), `m` mark read, `f` send a file, `esc` back         |
+| Writing    | `enter` send, `esc` stop writing, `←`/`→` move, `ctrl-u` clear, `ctrl-w` delete word (pasted text keeps its newlines)                                 |
+| `:` prompt | `chats`, `friends`, `groups`, `openchat`, `open <name>`, `file <path>`, `save [path]`, `react <type>`, `read`, `reload`, `help`, `q`; `tab` completes |
+
+New messages arrive live: the table's unread counts update, the open chat
+scrolls, and messages from other chats flash in the bottom-right. Your messages
+are right-aligned. Text from LINE is stripped of terminal escape sequences, and
+CJK/emoji are measured as two columns so tables stay aligned. `--no-color` (or
+`NO_COLOR`) switches to a monochrome theme.
+
+When stdin is not a terminal, or with `--plain`, `line tui` uses a
+line-by-line prompt instead: type to send, and use `/list`, `/open <n|name>`,
+`/reply <#ref> text`, `/react`, `/file`, `/save`, `/read`, `/help`, `/quit`.
+That mode accepts piped input, e.g. `printf '/open Family
+hello
+' | line tui`.
+
+## Web client
+
+`line serve` runs **WingsuitEagle**, the web client, split in two. The **backend** owns the LINE session:
+it loads chats, listens for messages, sends, reacts, unsends and downloads
+media. The **frontend** is a small browser app (plain HTML/CSS/JS, no build
+step, in `web/`) that only displays what the backend returns.
+
+```sh
+line serve                     # prints http://127.0.0.1:8787/#token=…
+line serve --square --port 9000
+line serve --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem
+```
+
+Open the printed URL. The token travels in the URL fragment, which the browser
+never sends to a server; the page signs in with it, removes it from the address
+bar, and keeps an `HttpOnly`, `SameSite=Strict` session cookie. With
+`--token` / `LINEJS_WEB_TOKEN` the token is not printed, and the page asks for
+it instead.
+
+### Encryption
+
+There are two layers, and they work independently:
+
+1. **HTTPS.** `--tls-cert` / `--tls-key` (or `LINEJS_WEB_TLS_CERT` /
+   `LINEJS_WEB_TLS_KEY`) take PEM files, and the server then speaks only
+   HTTPS (TLS 1.2+). The session cookie becomes `__Host-…; Secure`, and HSTS
+   is sent when the page is opened by host name. Any certificate works:
+   [mkcert](https://github.com/FiloSottile/mkcert) for a home network, Let's
+   Encrypt for a real domain, or a quick self-signed one:
+   `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj /CN=localhost -keyout key.pem -out cert.pem`.
+2. **In-page encryption.** This is on by default; `--no-app-encryption`
+   turns it off.
+   - Sign-in is an ECDH P-256 key exchange whose session key is also derived
+     from the token (HKDF-SHA256). Both sides then prove they hold that key.
+     So the token is never sent, and a server that does not know it cannot
+     finish the sign-in.
+   - After that, every API call is one AES-256-GCM sealed `POST /api/rpc`.
+     The method, path, headers and body travel inside it, together with a
+     replay-checked sequence number. Live events arrive as sealed `secure`
+     frames.
+   - Pictures and stickers are decrypted into `blob:` URLs. Videos load when
+     you click them.
+   - The session key is kept in IndexedDB as a non-extractable `CryptoKey`,
+     so a reload keeps you signed in. Signing out deletes it.
+
+What each layer is for:
+
+- **HTTPS** protects the connection, including the JavaScript that does the
+  in-page encryption.
+- **In-page encryption** protects your data where TLS ends early. A reverse
+  proxy, tunnel or company proxy that terminates TLS only sees ciphertext, and
+  never sees the token. It cannot protect against an attacker who can change
+  the page itself: without HTTPS, an active attacker could serve modified
+  JavaScript.
+
+Browsers only offer WebCrypto on HTTPS pages and on `localhost`. To open a
+plain-HTTP server from another device, serve HTTPS instead, or turn in-page
+encryption off with `--no-app-encryption`. `line serve` warns when it binds a
+network address without TLS.
+
+The API routes are listed below. With in-page encryption the browser only
+reaches them through `POST /api/rpc`. Scripts can call them directly with
+`Authorization: Bearer <token>`, over HTTPS, or over plain HTTP when
+`--no-app-encryption` is set.
+
+| Method and path                     | Purpose                                                          |
+| ----------------------------------- | ---------------------------------------------------------------- |
+| `GET /api/state`                    | Your profile, the reactions, and every chat with unread counts   |
+| `GET /api/events`                   | Server-Sent Events: `message`, `conversation`, `removed`, `call` |
+| `GET /api/chats/:mid/messages`      | History (loaded from LINE on first use; `?refresh` reloads)      |
+| `POST /api/chats/:mid/messages`     | `{ "text": "…", "replyTo": <ref> }`                              |
+| `POST /api/chats/:mid/media`        | Raw file body, `Content-Type` and `X-Filename` headers           |
+| `POST /api/chats/:mid/read`         | Mark read                                                        |
+| `POST /api/messages/:ref/reactions` | `{ "type": "NICE" }`                                             |
+| `DELETE /api/messages/:ref`         | Unsend one of your messages                                      |
+| `GET /api/messages/:ref/media`      | Media bytes (`?download` forces a download)                      |
+| `GET /api/stickers/:id`             | Sticker image from LINE's CDN, cached (`?animated` for APNG)     |
+
+The frontend follows the system light/dark preference. Enter sends (IME-safe:
+the Enter that confirms Chinese or Japanese input does not), Shift+Enter adds a
+line, `/` searches chats, Alt+↑/↓ switches chats, and files can be dropped on
+the thread. Every response carries a strict CSP with Trusted Types; media from
+other users is served sandboxed, and only common image, video and audio types
+are shown inline. Requests from other sites, including other localhost ports,
+are refused through Fetch Metadata and `Origin` checks. The server binds to
+`127.0.0.1` by default. Whoever can reach it and has the token can read and
+send your messages, so serve HTTPS before you expose it beyond your machine.
+
+## Docker
+
+The repository root has a two-stage `Dockerfile`: a `node:24-bookworm-slim`
+builder compiles `@evex-dev/linejs-types`, `@evex-dev/linejs` and this CLI,
+packs them as they would be published, and installs the tarballs with
+production dependencies only; the `node:24-alpine` runtime copies just that
+install, runs as `node` under `tini`, and starts `line tui` by default.
+
+```sh
+docker build -t linejs-cli .
+docker run --rm -it -v linejs-data:/data linejs-cli auth login   # QR login, once
+docker run --rm -it -v linejs-data:/data -e TZ=Asia/Tokyo linejs-cli
+docker run --rm -v linejs-data:/data linejs-cli --json contacts list
+# web client: backend in the container, frontend in your browser
+docker run -d --name line-web -p 127.0.0.1:8787:8787 -v linejs-data:/data \
+  -e LINEJS_WEB_TOKEN=change-me-please linejs-cli serve --host 0.0.0.0
+# the same over HTTPS, with cert.pem and key.pem in ./certs
+docker run -d --name line-web -p 8787:8787 -v linejs-data:/data \
+  -v "$PWD/certs:/certs:ro" -e LINEJS_WEB_TOKEN=change-me-please \
+  -e LINEJS_WEB_TLS_CERT=/certs/cert.pem -e LINEJS_WEB_TLS_KEY=/certs/key.pem \
+  linejs-cli serve --host 0.0.0.0
+```
+
+`LINEJS_HOME` is `/data` inside the image, so the volume holds the auth token
+and E2EE keys: keep it private. Interactive commands need `-it`.
 
 ## MCP server
 

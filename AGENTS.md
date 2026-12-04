@@ -24,7 +24,8 @@ This repository is a pnpm + [Vite+](https://viteplus.dev/) monorepo.
 - `pnpm run check`: run Vite+ format/lint checks and TypeScript type-checking for the whole repository (root-only lint/fmt config).
 - `pnpm run typecheck`: run `tsc --noEmit` in every package.
 - `pnpm run format`: format the whole repository with `vp fmt . --write`.
-- `pnpm line <args>`: run the CLI from source through `tsx` (for example `pnpm line help`).
+- `pnpm line <args>`: run the CLI from source through `tsx` (for example `pnpm line help`; `pnpm line tui` starts the interactive chat client; `pnpm line serve` starts the web client backend, which serves the browser frontend from `packages/cli/web`; add `--tls-cert`/`--tls-key` for HTTPS. The in-page encryption protocol lives in both `packages/cli/web/secure.js` and `packages/cli/src/server/secure-channel.ts`: change them together; `test/web-server.test.ts` runs the browser module against the server).
+- `docker build -t linejs-cli .`: two-stage image (builder packs types/linejs/cli and installs the tarballs with production dependencies; the `node:24-alpine` runtime runs `line`, default `tui`, with profiles in the `/data` volume; `serve --host 0.0.0.0` listens on the exposed port 8787).
 - `pnpm docs:dev` / `pnpm docs:build`: run the VitePress site from `docs`.
 - `cd packages/linejs && pnpm exec vp test`: package-scoped test run.
 - `nix run .#update-pnpm-deps-hash`: refresh the `pnpmDeps` hash in `package.nix` after `pnpm-lock.yaml` changes (autofix.ci does this on pull requests).

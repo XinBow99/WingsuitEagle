@@ -24,6 +24,7 @@
 	},
 	"files": [
 		"dist",
+		"web",
 		"README.md"
 	],
 	"type": "module",

@@ -12,9 +12,11 @@ import { messagesCommands } from "./commands/messages.ts";
 import { moaCommands } from "./commands/moa.ts";
 import { mcpCommands } from "./commands/mcp.ts";
 import { profileCommands } from "./commands/profile.ts";
+import { serveCommands } from "./commands/serve.ts";
 import { squareCommands } from "./commands/square.ts";
 import { storageCommands } from "./commands/storage.ts";
 import { timelineCommands, noteCommands } from "./commands/timeline.ts";
+import { tuiCommands } from "./commands/tui.ts";
 import { voomCommands } from "./commands/voom.ts";
 
 export const allCommands: readonly CommandSpec[] = [
@@ -35,6 +37,8 @@ export const allCommands: readonly CommandSpec[] = [
 	...storageCommands,
 	...apiCommands,
 	...listenCommands,
+	...tuiCommands,
+	...serveCommands,
 	...mcpCommands,
 ].sort((a, b) => a.name.localeCompare(b.name));
 

@@ -1,0 +1,25 @@
+# Allowlist: only what the Dockerfile builds from.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!vite.config.ts
+!docs/package.json
+!packages/
+
+# Never send local installs, build output, or secrets.
+**/node_modules
+**/dist
+**/coverage
+**/.vp
+**/*.tsbuildinfo
+**/*.tgz
+**/.env
+**/.linejs
+
+# certificates and private keys stay out of the image; mount them at run time
+certs
+**/*.pem
+**/*.key
+**/.env.*

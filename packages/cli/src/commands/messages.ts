@@ -1,7 +1,7 @@
 import type { Client } from "@evex-dev/linejs";
 import type { CommandSpec } from "../command.ts";
 import { CliError, UsageError } from "../errors.ts";
-import { writeBinaryFile } from "../files.ts";
+import { extensionForMime, writeBinaryFile } from "../files.ts";
 import { formatJson } from "../output.ts";
 import { withClient } from "../session.ts";
 import {
@@ -250,19 +250,6 @@ const pinCommand: CommandSpec = {
 		return `Pinned ${result.messageId} in ${result.chatMid}`;
 	},
 };
-
-function extensionForMime(type: string): string {
-	const map: Record<string, string> = {
-		"image/jpeg": "jpg",
-		"image/png": "png",
-		"image/gif": "gif",
-		"video/mp4": "mp4",
-		"audio/mp4": "m4a",
-		"audio/mpeg": "mp3",
-		"application/pdf": "pdf",
-	};
-	return map[type] ?? "bin";
-}
 
 export async function downloadTalkMessageData(context: import("../context.ts").CommandContext) {
 	const chatMid = context.requireArg(0, "chatMid");

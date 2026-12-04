@@ -2,7 +2,7 @@ import { SquareMessage } from "@evex-dev/linejs";
 import { enums } from "@evex-dev/linejs-types";
 import type { CommandSpec } from "../command.ts";
 import { CliError, UsageError } from "../errors.ts";
-import { readFileAsBlob, writeBinaryFile } from "../files.ts";
+import { extensionForMime, readFileAsBlob, writeBinaryFile } from "../files.ts";
 import { serialize } from "../output.ts";
 import { withClient } from "../session.ts";
 import {
@@ -456,19 +456,6 @@ const eventsCommand: CommandSpec = {
 			.join("\n");
 	},
 };
-
-function extensionForMime(type: string): string {
-	const map: Record<string, string> = {
-		"image/jpeg": "jpg",
-		"image/png": "png",
-		"image/gif": "gif",
-		"video/mp4": "mp4",
-		"audio/mp4": "m4a",
-		"audio/mpeg": "mp3",
-		"application/pdf": "pdf",
-	};
-	return map[type] ?? "bin";
-}
 
 const messageDataCommand: CommandSpec = {
 	name: "square message-data",
