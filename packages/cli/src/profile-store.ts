@@ -4,8 +4,61 @@ import { dirname, join } from "node:path";
 import { CliError } from "./errors.ts";
 import { serialize } from "./output.ts";
 import { linejsHome } from "./paths.ts";
+import {
+	createProfileKey,
+	isEncryptedProfile,
+	type ProfileKey,
+	rewrapProfileKey,
+	type ScryptParams,
+	sealProfile,
+	unsealProfile,
+} from "./profile-crypto.ts";
 
 export type StorageValue = string | number | boolean | null | Record<string, unknown>;
+
+/**
+ * Supplies the passphrase of an encrypted profile. Called only when the file
+ * turns out to be encrypted; undefined means none is available.
+ */
+export type PassphraseSource = (profile: {
+	path: string;
+	name: string;
+}) => Promise<string | undefined>;
+
+export interface ProfileHeader {
+	path: string;
+	name: string;
+	encrypted: boolean;
+}
+
+/**
+ * Look at a profile file without decrypting it. Returns undefined when the file
+ * does not exist; throws PROFILE_INVALID when it is not a JSON object.
+ */
+export async function inspectProfile(
+	path: string,
+	fallbackName = "default",
+): Promise<ProfileHeader | undefined> {
+	let text: string;
+	try {
+		text = await readFile(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw new CliError("PROFILE_INVALID", `Could not read profile: ${path}`, { cause: error });
+	}
+	let raw: Record<string, unknown>;
+	try {
+		raw = ensureObject(JSON.parse(text), path);
+	} catch (error) {
+		if (error instanceof CliError) throw error;
+		throw new CliError("PROFILE_INVALID", `Could not read profile: ${path}`, { cause: error });
+	}
+	return {
+		path,
+		name: typeof raw.name === "string" ? raw.name : fallbackName,
+		encrypted: isEncryptedProfile(raw),
+	};
+}
 
 export const PROFILE_VERSION = 1;
 
@@ -45,6 +98,10 @@ export interface ProfileSummary {
 	appVersion?: string;
 	endpoint?: string;
 	authToken: boolean;
+	/** The file is encrypted at rest. */
+	encrypted: boolean;
+	/** Listed without its passphrase: the other fields are unknown. */
+	locked?: boolean;
 	profileCached: boolean;
 	profileUpdatedAt?: string;
 	mid?: string;
@@ -89,22 +146,45 @@ export class ProfileStore {
 	data: ProfileFile;
 	#chain: Promise<void> = Promise.resolve();
 	#lastError: unknown;
+	/** Set when the file is encrypted at rest; every save re-encrypts with it. */
+	#key: ProfileKey | undefined;
 
-	private constructor(path: string, name: string, data: ProfileFile) {
+	private constructor(path: string, name: string, data: ProfileFile, key?: ProfileKey) {
 		this.path = path;
 		this.name = name;
 		this.data = data;
+		this.#key = key;
 	}
 
+	/**
+	 * Open a profile. An encrypted file asks `passphrase` for its passphrase and
+	 * fails with PROFILE_LOCKED when there is none or it is wrong.
+	 */
 	static async open(
 		path: string,
-		options: { create?: boolean; name?: string } = {},
+		options: { create?: boolean; name?: string; passphrase?: PassphraseSource } = {},
 	): Promise<ProfileStore> {
 		const now = new Date().toISOString();
 		let data: ProfileFile;
+		let key: ProfileKey | undefined;
 		try {
 			const text = await readFile(path, "utf8");
-			const raw = ensureObject(JSON.parse(text), path);
+			let raw = ensureObject(JSON.parse(text), path);
+			if (isEncryptedProfile(raw)) {
+				const name = typeof raw.name === "string" ? raw.name : (options.name ?? "default");
+				const passphrase = await options.passphrase?.({ path, name });
+				if (!passphrase) {
+					throw new CliError("PROFILE_LOCKED", `Profile is encrypted: ${path}`, {
+						details: {
+							path,
+							hint: "Pass --passphrase-file <file>, set LINEJS_PROFILE_PASSPHRASE_FILE or LINEJS_PROFILE_PASSPHRASE, or run in a terminal to be asked.",
+						},
+					});
+				}
+				const unlocked = await unsealProfile(raw, passphrase, path);
+				key = unlocked.key;
+				raw = ensureObject(JSON.parse(unlocked.json), path);
+			}
 			const storage = ensureStorage(raw.storage, path);
 			data = {
 				...raw,
@@ -137,11 +217,39 @@ export class ProfileStore {
 				storage: {},
 			};
 		}
-		return new ProfileStore(path, data.name, data);
+		return new ProfileStore(path, data.name, data, key);
+	}
+
+	/** True when the file is (or, from the next save on, will be) encrypted. */
+	get encrypted(): boolean {
+		return Boolean(this.#key);
+	}
+
+	/**
+	 * Encrypt the profile with a new passphrase from the next save on. An
+	 * encrypted profile keeps its data key; only the passphrase wrapping changes.
+	 */
+	async useEncryption(passphrase: string, params?: ScryptParams): Promise<void> {
+		this.#key = this.#key
+			? await rewrapProfileKey(this.#key, passphrase, this.name, params)
+			: await createProfileKey(passphrase, this.name, params);
+	}
+
+	/** Store the profile as plain JSON from the next save on. */
+	disableEncryption(): void {
+		this.#key = undefined;
+	}
+
+	/** The decrypted profile as JSON text. Treat it as a secret. */
+	plaintext(): string {
+		return `${JSON.stringify(this.data, null, "\t")}\n`;
 	}
 
 	#scheduleWrite(): Promise<void> {
-		const snapshot = JSON.stringify(this.data, null, "\t");
+		const json = JSON.stringify(this.data, null, "\t");
+		const snapshot = this.#key
+			? JSON.stringify(sealProfile(this.#key, this.name, json), null, "\t")
+			: json;
 		const run = this.#chain.then(async () => {
 			const directory = dirname(this.path);
 			await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -236,6 +344,7 @@ export class ProfileStore {
 			appVersion: this.data.appVersion,
 			endpoint: this.data.endpoint,
 			authToken: Boolean(this.data.authToken),
+			encrypted: this.encrypted,
 			profileCached: Boolean(this.data.profile),
 			profileUpdatedAt: this.data.profileUpdatedAt,
 			mid: this.data.account?.mid,
@@ -273,6 +382,20 @@ export async function listProfiles(
 	for (const file of files.filter((entry) => entry.endsWith(".json")).sort()) {
 		const path = join(home, file);
 		try {
+			const header = await inspectProfile(path, file.slice(0, -5));
+			if (header?.encrypted) {
+				// Listing never asks for passphrases: only the name is in the clear.
+				profiles.push({
+					name: header.name,
+					path,
+					authToken: false,
+					encrypted: true,
+					locked: true,
+					profileCached: false,
+					file,
+				});
+				continue;
+			}
 			const store = await ProfileStore.open(path, { name: file.slice(0, -5) });
 			profiles.push({ ...store.summary(), file });
 		} catch (error) {
@@ -280,6 +403,7 @@ export async function listProfiles(
 				name: file.slice(0, -5),
 				path,
 				authToken: false,
+				encrypted: false,
 				profileCached: false,
 				file,
 				error: error instanceof Error ? error.message : String(error),

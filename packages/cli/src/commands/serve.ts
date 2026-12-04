@@ -163,12 +163,13 @@ const serveCommand: CommandSpec = {
 					port: address.port,
 					tls: Boolean(tls),
 					appEncryption,
+					profileEncrypted: session.store.encrypted,
 				});
 			} else {
 				context.output.writeErrLine(`WingsuitEagle (LINE web client): ${signIn}`);
 				if (configured) context.output.writeErrLine(`Sign in with the token from ${TOKEN_ENV}.`);
 				context.output.writeErrLine(
-					`Transport: ${tls ? "HTTPS" : "plain HTTP"} · in-page encryption: ${appEncryption ? "on" : "off"}.`,
+					`Transport: ${tls ? "HTTPS" : "plain HTTP"} · in-page encryption: ${appEncryption ? "on" : "off"} · profile: ${session.store.encrypted ? "encrypted" : "plain JSON"}.`,
 				);
 				if (!tls && !isLoopback(host)) {
 					context.output.writeErrLine(

@@ -1,9 +1,16 @@
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { CommandSpec } from "../command.ts";
 import type { CommandContext } from "../context.ts";
 import { CliError, UsageError } from "../errors.ts";
 import { readTextInput } from "../files.ts";
-import { listProfiles, ProfileStore } from "../profile-store.ts";
+import {
+	newPassphrase,
+	openProfileStore,
+	passphraseRequired,
+	readPassphraseFile,
+} from "../profile-passphrase.ts";
+import { inspectProfile, listProfiles } from "../profile-store.ts";
 import { QR_FORMATS } from "../qr.ts";
 import { login, withClient } from "../session.ts";
 import { YES_OPTION } from "./shared.ts";
@@ -54,7 +61,7 @@ const loginCommand: CommandSpec = {
 	name: "auth login",
 	summary: "Sign in with a QR code, email/password, or an existing auth token.",
 	description:
-		"QR login is the default. Credentials are never written to disk; only the resulting auth token and LINEJS storage (E2EE keys, refresh token, reqseq) are saved to the profile file.",
+		"QR login is the default. Credentials are never written to disk; only the resulting auth token and LINEJS storage (E2EE keys, refresh token, reqseq) are saved to the profile file. The profile is encrypted with a passphrase, asked for before the login starts (or read from --passphrase-file, LINEJS_PROFILE_PASSPHRASE_FILE or LINEJS_PROFILE_PASSPHRASE); --no-encrypt saves plain JSON.",
 	category: "Authentication",
 	args: [],
 	options: [
@@ -106,12 +113,20 @@ const loginCommand: CommandSpec = {
 			type: "boolean",
 			description: "Overwrite an existing profile.",
 		},
+		{
+			name: "encrypt",
+			type: "boolean",
+			description:
+				"Encrypt the profile with a passphrase (the default; use --no-encrypt to save it as plain JSON).",
+			default: true,
+		},
 	],
 	examples: [
 		"line auth login",
 		"line auth login --profile work --qr-format compact",
 		"line auth login --email me@example.com --password-stdin --force",
 		"line auth login --token 'TOKEN' --profile ./backup.json",
+		"line auth login --passphrase-file /run/secrets/linejs_profile_passphrase",
 	],
 	auth: false,
 	async run(context) {
@@ -156,6 +171,7 @@ const loginCommand: CommandSpec = {
 			token,
 			save: context.getBool("save", true),
 			force: context.getBool("force"),
+			encrypt: context.getBool("encrypt", true),
 		});
 		return authLoginResult(session);
 	},
@@ -176,9 +192,7 @@ const statusCommand: CommandSpec = {
 	examples: ["line auth status", "line auth status --verify --json"],
 	auth: false,
 	async run(context) {
-		const store = await ProfileStore.open(context.settings.profile.path, {
-			name: context.settings.profile.name,
-		});
+		const store = await openProfileStore(context);
 		const summary = store.summary();
 		const expiry = store.tokenExpiry();
 		const base = {
@@ -223,6 +237,9 @@ const statusCommand: CommandSpec = {
 			lines.push(`Account:  ${String(result.displayName ?? "?")} (${String(result.mid ?? "?")})`);
 		}
 		lines.push(`Token:    ${result.authenticated ? "saved" : "missing"}`);
+		lines.push(
+			`Stored:   ${result.encrypted ? "encrypted" : "plain JSON (run: line auth encrypt)"}`,
+		);
 		if (result.expiresAt) {
 			lines.push(`Expires:  ${String(result.expiresAt)}${result.expired ? " (expired)" : ""}`);
 		}
@@ -240,9 +257,7 @@ const tokenCommand: CommandSpec = {
 	examples: ["line auth token", "line auth token --json"],
 	auth: false,
 	async run(context) {
-		const store = await ProfileStore.open(context.settings.profile.path, {
-			name: context.settings.profile.name,
-		});
+		const store = await openProfileStore(context);
 		if (!store.authToken) {
 			throw new CliError("AUTH_REQUIRED", "This profile has no auth token", {
 				details: { path: store.path, hint: "Run `line auth login` first." },
@@ -291,18 +306,20 @@ const logoutCommand: CommandSpec = {
 			}
 			return { removed: profiles.map((profile) => profile.path) };
 		}
-		const store = await ProfileStore.open(context.settings.profile.path, {
-			name: context.settings.profile.name,
-		});
-		if (!yes) {
-			throw new CliError(
-				"CONFIRMATION_REQUIRED",
-				`This deletes ${store.path}. Re-run with --yes.`,
-				{ details: { path: store.path } },
-			);
+		// Deleting needs no passphrase: only check that the profile exists.
+		const path = context.settings.profile.path;
+		if (!(await inspectProfile(path).catch(() => ({ path })))) {
+			throw new CliError("PROFILE_NOT_FOUND", `Profile not found: ${path}`, {
+				details: { path, hint: "Run `line auth login` first." },
+			});
 		}
-		await store.delete();
-		return { removed: [store.path] };
+		if (!yes) {
+			throw new CliError("CONFIRMATION_REQUIRED", `This deletes ${path}. Re-run with --yes.`, {
+				details: { path },
+			});
+		}
+		await rm(path, { force: true });
+		return { removed: [path] };
 	},
 	format(value) {
 		const removed = (value as { removed: string[] }).removed;
@@ -337,7 +354,7 @@ const profilesCommand: CommandSpec = {
 			name: profile.name,
 			account: profile.displayName ? `${profile.displayName} (${profile.mid ?? "?"})` : profile.mid,
 			device: profile.device,
-			token: profile.authToken ? "yes" : "no",
+			token: profile.locked ? "locked" : profile.authToken ? "yes" : "no",
 			updated: profile.updatedAt,
 			active: profile.path === result.active ? "*" : "",
 			error: profile.error,
@@ -375,10 +392,146 @@ const profilesCommand: CommandSpec = {
 	},
 };
 
+const encryptCommand: CommandSpec = {
+	name: "auth encrypt",
+	summary: "Encrypt a plain-JSON profile with a passphrase.",
+	description:
+		"The auth token, E2EE keys and account data are encrypted with AES-256-GCM under a random data key, which is wrapped with a key derived from the passphrase (scrypt). Only the profile name stays readable. The passphrase comes from --passphrase-file, LINEJS_PROFILE_PASSPHRASE_FILE, LINEJS_PROFILE_PASSPHRASE or a prompt; keep it outside the profile directory, or the encryption protects nothing.",
+	category: "Authentication",
+	examples: [
+		"line auth encrypt",
+		"line auth encrypt --passphrase-file /run/secrets/linejs_profile_passphrase",
+	],
+	auth: false,
+	async run(context) {
+		const store = await openProfileStore(context);
+		if (store.encrypted) {
+			throw new CliError("USAGE", `Profile is already encrypted: ${store.path}`, {
+				exitCode: 2,
+				details: { hint: "Use `line auth rekey` to change its passphrase." },
+			});
+		}
+		const passphrase = await newPassphrase(context);
+		if (!passphrase) throw passphraseRequired("encrypt the profile");
+		await store.useEncryption(passphrase);
+		await store.save();
+		await store.flush();
+		return { encrypted: true, profile: store.name, path: store.path };
+	},
+	format(value) {
+		return `Encrypted ${(value as { path: string }).path}`;
+	},
+};
+
+const rekeyCommand: CommandSpec = {
+	name: "auth rekey",
+	summary: "Change the passphrase of an encrypted profile.",
+	description:
+		"The current passphrase unlocks the profile as usual. The new one comes from --new-passphrase-file or a prompt. Only the wrapping of the data key changes.",
+	category: "Authentication",
+	options: [
+		{
+			name: "new-passphrase-file",
+			type: "string",
+			valueName: "path",
+			description: "File holding the new passphrase.",
+		},
+	],
+	examples: [
+		"line auth rekey",
+		"line auth rekey --passphrase-file old.txt --new-passphrase-file new.txt",
+	],
+	auth: false,
+	async run(context) {
+		const store = await openProfileStore(context);
+		if (!store.encrypted) {
+			throw new CliError("USAGE", `Profile is not encrypted: ${store.path}`, {
+				exitCode: 2,
+				details: { hint: "Use `line auth encrypt` first." },
+			});
+		}
+		const file = context.getString("new-passphrase-file");
+		const passphrase = file
+			? await readPassphraseFile(file, context.settings.cwd)
+			: await newPassphrase(context, { configured: false });
+		if (!passphrase) {
+			throw passphraseRequired(
+				"set the new passphrase",
+				"Use --new-passphrase-file without a terminal.",
+			);
+		}
+		await store.useEncryption(passphrase);
+		await store.save();
+		await store.flush();
+		return { encrypted: true, profile: store.name, path: store.path };
+	},
+	format(value) {
+		return `Changed the passphrase of ${(value as { path: string }).path}`;
+	},
+};
+
+const decryptCommand: CommandSpec = {
+	name: "auth decrypt",
+	summary: "Store an encrypted profile as plain JSON again, or export a plain copy.",
+	description:
+		"With --out the decrypted profile is written to a new file (mode 0600) and the profile itself stays encrypted. Without --out the profile is rewritten as plain JSON, which needs --yes. The plain file holds the auth token and E2EE keys: treat it as a secret.",
+	category: "Authentication",
+	options: [
+		{
+			name: "out",
+			type: "string",
+			valueName: "path",
+			description: "Write a decrypted copy here (must not exist yet).",
+		},
+		YES_OPTION,
+	],
+	examples: ["line auth decrypt --out ./backup.json", "line auth decrypt --yes"],
+	auth: false,
+	async run(context) {
+		const store = await openProfileStore(context);
+		if (!store.encrypted) {
+			throw new CliError("USAGE", `Profile is not encrypted: ${store.path}`, { exitCode: 2 });
+		}
+		const out = context.getString("out");
+		if (out) {
+			const target = resolve(context.settings.cwd, out);
+			try {
+				await writeFile(target, store.plaintext(), { encoding: "utf8", mode: 0o600, flag: "wx" });
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+					throw new CliError("USAGE", `File already exists: ${target}`, { exitCode: 2 });
+				}
+				throw error;
+			}
+			return { encrypted: true, profile: store.name, path: store.path, out: target };
+		}
+		if (!context.getBool("yes")) {
+			throw new CliError(
+				"CONFIRMATION_REQUIRED",
+				`This stores ${store.path} unencrypted. Re-run with --yes, or use --out for a copy.`,
+				{ details: { path: store.path } },
+			);
+		}
+		store.disableEncryption();
+		await store.save();
+		await store.flush();
+		return { encrypted: false, profile: store.name, path: store.path };
+	},
+	format(value) {
+		const result = value as { path: string; out?: string };
+		return result.out
+			? `Wrote a decrypted copy to ${result.out} (keep it secret)`
+			: `Stored ${result.path} as plain JSON`;
+	},
+};
+
 export const authCommands: CommandSpec[] = [
 	loginCommand,
 	statusCommand,
 	tokenCommand,
 	logoutCommand,
 	profilesCommand,
+	encryptCommand,
+	rekeyCommand,
+	decryptCommand,
 ];

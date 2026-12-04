@@ -42,6 +42,13 @@ export const GLOBAL_OPTIONS: readonly OptionSpec[] = [
 			"Profile name under ~/.linejs, or a path to a profile JSON file. Defaults to default.",
 	},
 	{
+		name: "passphrase-file",
+		type: "string",
+		valueName: "path",
+		description:
+			"File holding the passphrase of an encrypted profile, e.g. a Docker secret (or LINEJS_PROFILE_PASSPHRASE_FILE). Without it, LINEJS_PROFILE_PASSPHRASE is used, then a terminal prompt.",
+	},
+	{
 		name: "device",
 		type: "string",
 		valueName: "device",

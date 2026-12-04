@@ -7,7 +7,8 @@ import type { CommandContext } from "./context.ts";
 import { CliError, UsageError, errorMessage } from "./errors.ts";
 import { printPin, printQr } from "./qr.ts";
 import { ProfileStorage } from "./profile-storage.ts";
-import { type ProfileAccount, ProfileStore } from "./profile-store.ts";
+import { newPassphrase, openProfileStore, passphraseRequired } from "./profile-passphrase.ts";
+import { inspectProfile, type ProfileAccount, type ProfileStore } from "./profile-store.ts";
 
 export const DEVICES: readonly Device[] = [
 	"DESKTOPWIN",
@@ -130,9 +131,12 @@ function authFailure(error: unknown): CliError {
 
 /** Load the active profile, restore the LINE session, and return a Client. */
 export async function connect(context: CommandContext): Promise<ConnectedSession> {
-	const store = await ProfileStore.open(context.settings.profile.path, {
-		name: context.settings.profile.name,
-	});
+	const store = await openProfileStore(context);
+	if (!store.encrypted && !context.json && !context.settings.mcp) {
+		context.output.writeErrLine(
+			`Note: ${store.path} is not encrypted. Run \`line auth encrypt\` to protect it with a passphrase.`,
+		);
+	}
 	if (!store.authToken) {
 		throw new CliError("AUTH_REQUIRED", "This profile has no auth token", {
 			details: {
@@ -198,6 +202,49 @@ export interface LoginOptions {
 	token?: string;
 	save?: boolean;
 	force?: boolean;
+	/** Encrypt the saved profile with a passphrase (default true). */
+	encrypt?: boolean;
+}
+
+/** Open (or create) the profile a login is saved to, honoring --force. */
+async function openLoginStore(
+	context: CommandContext,
+	options: LoginOptions,
+): Promise<{ store: ProfileStore; existed: boolean }> {
+	const path = context.settings.profile.path;
+	let header;
+	try {
+		header = await inspectProfile(path, context.settings.profile.name);
+	} catch (error) {
+		if (!options.force) throw error;
+		// --force may replace a corrupt profile. Remove it so the store can
+		// start from a clean file; a valid profile keeps its E2EE storage.
+		await rm(path, { force: true });
+	}
+	if (header && !options.force) {
+		throw new CliError("PROFILE_EXISTS", `Profile already exists: ${path}`, {
+			details: {
+				path,
+				hint: "Pass --force to replace it, or choose another --profile.",
+			},
+		});
+	}
+	try {
+		return { store: await openProfileStore(context, { create: true }), existed: Boolean(header) };
+	} catch (error) {
+		if (error instanceof CliError && error.code === "PROFILE_LOCKED") {
+			throw new CliError("PROFILE_LOCKED", error.message, {
+				cause: error,
+				details: {
+					path,
+					hint: "--force keeps the E2EE keys of an encrypted profile, so it needs the passphrase. To start over without it, run `line auth logout --yes` first.",
+				},
+			});
+		}
+		if (!(error instanceof CliError) || error.code !== "PROFILE_INVALID") throw error;
+		await rm(path, { force: true });
+		return { store: await openProfileStore(context, { create: true }), existed: false };
+	}
 }
 
 /** Run a fresh login and (unless save=false) persist it to the profile file. */
@@ -205,32 +252,24 @@ export async function login(context: CommandContext, options: LoginOptions): Pro
 	const path = context.settings.profile.path;
 	const save = options.save !== false;
 	let existed = false;
+	let store: ProfileStore | undefined;
 	if (save) {
-		try {
-			await ProfileStore.open(path, { name: context.settings.profile.name });
-			existed = true;
-		} catch (error) {
-			if (!(error instanceof CliError) || error.code !== "PROFILE_NOT_FOUND") {
-				if (!options.force) throw error;
-				// --force may replace a corrupt profile. Remove it so the store can
-				// start from a clean file; a valid profile keeps its E2EE storage.
-				await rm(path, { force: true });
+		({ store, existed } = await openLoginStore(context, options));
+		// Ask for the passphrase before the QR code, not after the login.
+		if (options.encrypt === false) {
+			store.disableEncryption();
+		} else if (!store.encrypted) {
+			const passphrase = await newPassphrase(context);
+			if (!passphrase) {
+				throw passphraseRequired(
+					"encrypt the profile",
+					"Pass --no-encrypt to save it unencrypted.",
+				);
 			}
-		}
-
-		if (existed && !options.force) {
-			throw new CliError("PROFILE_EXISTS", `Profile already exists: ${path}`, {
-				details: {
-					path,
-					hint: "Pass --force to replace it, or choose another --profile.",
-				},
-			});
+			await store.useEncryption(passphrase);
 		}
 	}
 
-	const store = save
-		? await ProfileStore.open(path, { create: true, name: context.settings.profile.name })
-		: undefined;
 	const storage: BaseStorage = store ? new ProfileStorage(store) : new MemoryStorage();
 	const device = resolveDevice(context, store?.data.device ?? "ANDROIDSECONDARY");
 	const base = createBase(context, store, storage, device);

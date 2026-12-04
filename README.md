@@ -87,14 +87,22 @@ pnpm line serve --host 0.0.0.0 --tls-cert certs\cert.pem --tls-key certs\key.pem
 
 ```powershell
 docker build -t wingsuiteagle .
-docker run --rm -it -v linejs-data:/data wingsuiteagle auth login    # 第一次登入
+docker run --rm -it -v linejs-data:/data wingsuiteagle auth login    # 第一次登入，會要你設定 profile 密碼
+
+# 把 profile 密碼放在 volume 以外的檔案，唯讀掛進容器
+New-Item -ItemType Directory -Force secrets | Out-Null
+Set-Content -NoNewline secrets\profile-passphrase "你的profile密碼"
 
 docker run -d --name wingsuiteagle -p 8787:8787 -v linejs-data:/data `
-  -v "${PWD}\certs:/certs:ro" -e LINEJS_WEB_TOKEN=請改成你自己的token `
+  -v "${PWD}\certs:/certs:ro" `
+  -v "${PWD}\secrets\profile-passphrase:/run/secrets/profile-passphrase:ro" `
+  -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase `
+  -e LINEJS_WEB_TOKEN=請改成你自己的token `
   wingsuiteagle serve --host 0.0.0.0 --tls-cert /certs/cert.pem --tls-key /certs/key.pem
 ```
 
-登入資料（auth token、E2EE 金鑰）存在 `linejs-data` 這個 volume 裡，請妥善保管。
+登入資料（auth token、E2EE 金鑰）存在 `linejs-data` 這個 volume 裡，而且是加密的，
+詳見 [Profile 加密](#profile-加密)。`secrets/` 已經在 `.gitignore` 裡。
 
 ### 常用參數
 
@@ -104,6 +112,7 @@ docker run -d --name wingsuiteagle -p 8787:8787 -v linejs-data:/data `
 | `--token`                  | 登入 token（或環境變數 `LINEJS_WEB_TOKEN`）                   |
 | `--tls-cert` / `--tls-key` | 啟用 HTTPS（或 `LINEJS_WEB_TLS_CERT` / `LINEJS_WEB_TLS_KEY`） |
 | `--no-app-encryption`      | 關閉頁面內加密，只靠 HTTPS                                    |
+| `--passphrase-file`        | 加密 profile 的密碼檔（或 `LINEJS_PROFILE_PASSPHRASE_FILE`）  |
 | `--square`                 | 一併載入社群（OpenChat）                                      |
 | `--history <n>`            | 第一次打開聊天室時載入的訊息數（預設 50）                     |
 | `--no-legy-encrypted`      | 強制不走 LEGY 加密閘道（通常不需要，見[疑難排解](#疑難排解)） |
@@ -132,6 +141,34 @@ docker run -d --name wingsuiteagle -p 8787:8787 -v linejs-data:/data `
 協定細節在 `packages/cli/src/server/secure-channel.ts`（伺服器端）和
 `packages/cli/web/secure.js`（瀏覽器端），兩邊必須一起修改。
 
+### Profile 加密
+
+登入後產生的 profile（例如 `/data/default.json`）裡有 auth token 和 E2EE 私鑰，
+所以 `line auth login` 預設會先要你設定一組密碼（在顯示 QR code 之前），再把整個
+profile 加密後存檔：
+
+- 用隨機產生的資料金鑰（DEK）以 AES-256-GCM 加密 profile；DEK 再用密碼經 scrypt
+  推導出的金鑰包起來。換密碼時只需要重新包 DEK。
+- 檔案裡只有 profile 名稱是明文；帳號 mid、顯示名稱也都加密。
+- 檔案被竄改、被換名字、密碼錯誤，都會被偵測出來，不會讀到錯的資料。
+
+解鎖時依序使用：`--passphrase-file <檔案>` → `LINEJS_PROFILE_PASSPHRASE_FILE` →
+`LINEJS_PROFILE_PASSPHRASE` → 在終端機詢問。**密碼不要跟 profile 放在同一個地方**，
+否則加密等於沒做；Docker 請用唯讀掛載的密碼檔（環境變數會被 `docker inspect` 看到）。
+
+```powershell
+pnpm line auth encrypt                     # 把既有的明文 profile 加密
+pnpm line auth rekey                       # 換密碼
+pnpm line auth decrypt --out plain.json    # 匯出解密後的副本（請當成機密）
+pnpm line auth login --no-encrypt          # 不加密（不建議）
+
+# Docker 裡既有的明文 profile：
+docker run --rm -it -v linejs-data:/data wingsuiteagle auth encrypt
+```
+
+它防的是 volume 備份外流、檔案被複製或誤推上 git；防不了已經能讀取執行中
+程式記憶體的攻擊者。
+
 ## 疑難排解
 
 | 現象                                                   | 原因與處理                                                                                          |
@@ -139,6 +176,7 @@ docker run -d --name wingsuiteagle -p 8787:8787 -v linejs-data:/data `
 | `status=404 method=getAllChatMids` / `getMessageBoxes` | LEGY 加密閘道拒絕了這個帳號。新版在 auto 模式下會自動改走一般端點；舊版請加 `--no-legy-encrypted`。 |
 | 登入頁顯示「the browser only allows that on HTTPS」    | 你用純 HTTP 從其他裝置連線。請加 `--tls-cert`/`--tls-key`，或使用 `--no-app-encryption`。           |
 | 重啟後要重新輸入 token                                 | 正常現象：後端的 session 只存在記憶體裡。                                                           |
+| `PROFILE_LOCKED`：Profile is encrypted                 | profile 已加密但沒拿到密碼。請用 `--passphrase-file`、環境變數，或用 `-it` 在終端機輸入。           |
 | 自己傳的圖片沒有馬上出現在對話裡                       | 要等 LINE 把訊息同步回來才會顯示。                                                                  |
 
 ## 不想要後端？請 Claude 協助

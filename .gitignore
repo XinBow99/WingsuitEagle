@@ -19,6 +19,7 @@ scripts/__pycache__/
 
 # WingsuitEagle: never commit credentials, certificates or account data
 certs/
+secrets/
 *.pem
 *.key
 *.crt

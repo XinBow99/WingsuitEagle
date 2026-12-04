@@ -1,14 +1,13 @@
 import type { CommandSpec } from "../command.ts";
 import { UsageError } from "../errors.ts";
 import { writeBinaryFile } from "../files.ts";
-import { ProfileStore } from "../profile-store.ts";
+import { openProfileStore } from "../profile-passphrase.ts";
+import type { ProfileStore } from "../profile-store.ts";
 import { formatJson } from "../output.ts";
 import { outOption } from "./shared.ts";
 
 async function openStore(context: import("../context.ts").CommandContext): Promise<ProfileStore> {
-	return await ProfileStore.open(context.settings.profile.path, {
-		name: context.settings.profile.name,
-	});
+	return await openProfileStore(context);
 }
 
 const listCommand: CommandSpec = {

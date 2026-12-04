@@ -5,6 +5,8 @@ import type { ProfileLocation } from "./paths.ts";
 
 export interface CliSettings {
 	profile: ProfileLocation;
+	/** --passphrase-file: where the passphrase of an encrypted profile is kept. */
+	passphraseFile?: string;
 	device?: string;
 	appVersion?: string;
 	endpoint?: string;

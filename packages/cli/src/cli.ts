@@ -344,6 +344,10 @@ export async function runCli(
 			Boolean(parsed.options["check-session"]) || command.name.startsWith("auth ");
 		const settings: CliSettings = {
 			profile,
+			passphraseFile:
+				typeof parsed.options["passphrase-file"] === "string"
+					? parsed.options["passphrase-file"]
+					: undefined,
 			device: typeof parsed.options.device === "string" ? parsed.options.device : undefined,
 			appVersion:
 				typeof parsed.options["app-version"] === "string"

@@ -79,6 +79,28 @@ Passwords are never stored. A new profile refuses to overwrite an existing one
 unless `--force` is passed. QR login is the safest first login because it
 registers the E2EE key material; token-only logins may lack group E2EE keys.
 
+### Profile encryption
+
+`auth login` encrypts the new profile with a passphrase, asked for before the
+QR code appears. The auth token, E2EE keys and account data are sealed with
+AES-256-GCM under a random data key; the data key is wrapped with a key derived
+from the passphrase (scrypt, N=2^17). Only the profile name stays readable.
+
+```sh
+line auth encrypt                                 # encrypt an existing plain profile
+line auth rekey                                   # change the passphrase
+line auth decrypt --out ./plain.json              # export a decrypted copy (a secret)
+line auth decrypt --yes                           # store it as plain JSON again
+line auth login --no-encrypt                      # opt out for a new profile
+```
+
+Encrypted profiles are unlocked with, in order: `--passphrase-file <path>`,
+`LINEJS_PROFILE_PASSPHRASE_FILE`, `LINEJS_PROFILE_PASSPHRASE`, then a prompt in
+a terminal. Keep the passphrase away from the profile directory (a Docker
+secret, a password manager): next to the profile it protects nothing.
+`LINEJS_PROFILE_PASSPHRASE` is visible to `docker inspect` and `/proc`; prefer
+the file. `auth profiles` and `auth logout` never need the passphrase.
+
 ## Global options
 
 | Option                    | Description                                                                                                                                      |
@@ -321,8 +343,11 @@ docker build -t linejs-cli .
 docker run --rm -it -v linejs-data:/data linejs-cli auth login   # QR login, once
 docker run --rm -it -v linejs-data:/data -e TZ=Asia/Tokyo linejs-cli
 docker run --rm -v linejs-data:/data linejs-cli --json contacts list
-# web client: backend in the container, frontend in your browser
+# web client: backend in the container, frontend in your browser; the
+# encrypted profile is unlocked with a passphrase file mounted read-only
 docker run -d --name line-web -p 127.0.0.1:8787:8787 -v linejs-data:/data \
+  -v "$PWD/secrets/profile-passphrase:/run/secrets/profile-passphrase:ro" \
+  -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase \
   -e LINEJS_WEB_TOKEN=change-me-please linejs-cli serve --host 0.0.0.0
 # the same over HTTPS, with cert.pem and key.pem in ./certs
 docker run -d --name line-web -p 8787:8787 -v linejs-data:/data \
@@ -332,7 +357,9 @@ docker run -d --name line-web -p 8787:8787 -v linejs-data:/data \
 ```
 
 `LINEJS_HOME` is `/data` inside the image, so the volume holds the auth token
-and E2EE keys: keep it private. Interactive commands need `-it`.
+and E2EE keys: keep it private, and keep the profile encrypted (see Profile
+encryption) with its passphrase outside the volume. Interactive commands need
+`-it`; with `-it` they can also ask for the passphrase.
 
 ## MCP server
 

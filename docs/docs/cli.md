@@ -26,6 +26,18 @@ Override the profile directory with `LINEJS_HOME`, or the default profile with
 `LINEJS_PROFILE`. The file contains the auth token and E2EE keys; never commit
 it.
 
+`auth login` encrypts the profile with a passphrase (AES-256-GCM under a random
+data key wrapped with scrypt; `--no-encrypt` opts out). Unlock it with
+`--passphrase-file`, `LINEJS_PROFILE_PASSPHRASE_FILE`, `LINEJS_PROFILE_PASSPHRASE`
+or a terminal prompt. `line auth encrypt` converts an existing plain profile,
+`line auth rekey` changes the passphrase, and `line auth decrypt --out <file>`
+exports a plain copy.
+
+```sh
+line auth encrypt
+line --passphrase-file /run/secrets/profile-passphrase chats list
+```
+
 ## Commands and JSON
 
 `line commands --json` lists every command. All read/write commands accept
@@ -139,14 +151,17 @@ docker run --rm -it -v linejs-data:/data linejs-cli auth login   # scan the QR o
 docker run --rm -it -v linejs-data:/data -e TZ=Asia/Tokyo linejs-cli
 docker run --rm -v linejs-data:/data linejs-cli --json chats list
 docker run -d -p 127.0.0.1:8787:8787 -v linejs-data:/data \
+  -v "$PWD/secrets/profile-passphrase:/run/secrets/profile-passphrase:ro" \
+  -e LINEJS_PROFILE_PASSPHRASE_FILE=/run/secrets/profile-passphrase \
   -e LINEJS_WEB_TOKEN=change-me-please linejs-cli serve --host 0.0.0.0
 docker run -d -p 8787:8787 -v linejs-data:/data -v "$PWD/certs:/certs:ro" \
   -e LINEJS_WEB_TOKEN=change-me-please linejs-cli serve --host 0.0.0.0 \
   --tls-cert /certs/cert.pem --tls-key /certs/key.pem
 ```
 
-Profiles live in `/data` (`LINEJS_HOME`), so keep that volume private. Use `-it`
-for `auth login` and `tui`.
+Profiles live in `/data` (`LINEJS_HOME`), so keep that volume private and the
+profile encrypted, with its passphrase file outside the volume. Use `-it` for
+`auth login` and `tui` (they can then ask for the passphrase).
 
 ## MCP
 
