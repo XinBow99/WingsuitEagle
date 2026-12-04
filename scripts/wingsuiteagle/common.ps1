@@ -100,25 +100,57 @@ function New-WebToken {
 	[Convert]::ToBase64String($bytes).TrimEnd("=").Replace("+", "-").Replace("/", "_")
 }
 
-# The browser sign-in token, in this order: -Token, LINEJS_WEB_TOKEN, then
-# secrets\web-token. When none is set, a random one is made and saved there,
-# so the token stays the same across restarts. -NewToken replaces the saved one.
-function Get-WebToken([string]$Token, [string]$Root, [bool]$Renew) {
+# A token, in this order: the given value, the environment variable, then
+# secrets\<Name>. When none is set, a random one is made and saved there, so it
+# stays the same across restarts. $Renew replaces the saved one.
+function Get-SavedToken([string]$Token, [string]$EnvName, [string]$Name, [string]$Root, [bool]$Renew) {
+	$fromEnv = [Environment]::GetEnvironmentVariable($EnvName)
 	if ($Token) { $value = $Token }
-	elseif ($env:LINEJS_WEB_TOKEN) { $value = $env:LINEJS_WEB_TOKEN }
+	elseif ($fromEnv -and -not $Renew) { $value = $fromEnv }
 	else {
-		$file = Join-Path $Root "secrets\web-token"
+		if ($fromEnv) {
+			Write-Warning "$EnvName is set in your environment; update it to the new token in secrets\$Name."
+		}
+		$file = Join-Path $Root "secrets\$Name"
 		if (-not $Renew -and (Test-Path $file -PathType Leaf)) {
 			$value = ([System.IO.File]::ReadAllText($file)).Trim()
 		} else {
 			$value = New-WebToken
 			New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
 			[System.IO.File]::WriteAllText($file, $value, (New-Object System.Text.UTF8Encoding($false)))
-			Write-Step "Saved a new sign-in token in secrets\web-token"
+			Write-Step "Saved a new token in secrets\$Name"
 		}
 	}
-	if ($value.Length -lt 12) { throw "The web token must be at least 12 characters long." }
+	if ($value.Length -lt 12) { throw "The token in $EnvName / secrets\$Name must be at least 12 characters long." }
 	$value
+}
+
+# The browser sign-in token: -Token, LINEJS_WEB_TOKEN, then secrets\web-token.
+function Get-WebToken([string]$Token, [string]$Root, [bool]$Renew) {
+	Get-SavedToken $Token "LINEJS_WEB_TOKEN" "web-token" $Root $Renew
+}
+
+# The MCP token for Codex / Claude Code: LINEJS_MCP_TOKEN, then secrets\mcp-token.
+function Get-McpToken([string]$Root, [bool]$Renew) {
+	Get-SavedToken "" "LINEJS_MCP_TOKEN" "mcp-token" $Root $Renew
+}
+
+# serve arguments for -Mcp and -McpChats.
+function Get-McpServeArgs([string]$Mcp, [string[]]$Chats) {
+	$arguments = @("--mcp", $Mcp)
+	$names = @($Chats | Where-Object { $_ })
+	if ($names.Count -gt 0) { $arguments += @("--mcp-chats", ($names -join ",")) }
+	$arguments
+}
+
+function Show-McpInfo([int]$Port, [string]$Mcp, [string[]]$Chats) {
+	$names = @($Chats | Where-Object { $_ })
+	$scope = if ($names.Count -gt 0) { $names -join ", " } else { "all chats" }
+	Write-Host ("MCP for Codex / Claude Code: http://127.0.0.1:{0}/mcp  (scopes: {1}; {2})" -f $Port, $Mcp, $scope) -ForegroundColor Green
+	Write-Host "  The token is in secrets\mcp-token. Clients read it from LINEJS_MCP_TOKEN; to set it for your user:" -ForegroundColor DarkGray
+	Write-Host '  [Environment]::SetEnvironmentVariable("LINEJS_MCP_TOKEN", (Get-Content secrets\mcp-token), "User")' -ForegroundColor DarkGray
+	Write-Host "  Then restart Codex / Claude Code. Setup: README, section MCP." -ForegroundColor DarkGray
+	Write-Host ""
 }
 
 function Show-SignInUrls([string]$Scheme, [int]$Port, [bool]$Lan, [string]$Token) {

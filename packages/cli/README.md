@@ -367,6 +367,54 @@ are refused through Fetch Metadata and `Origin` checks. The server binds to
 `127.0.0.1` by default. Whoever can reach it and has the token can read and
 send your messages, so serve HTTPS before you expose it beyond your machine.
 
+### MCP endpoint (Codex, Claude Code)
+
+`line serve --mcp <scopes>` also serves an MCP endpoint (Streamable HTTP, JSON
+responses) at `http://127.0.0.1:8788/mcp`. It uses the server's LINE session,
+so MCP clients never handle the profile passphrase: while the profile is
+locked, every tool answers that a browser has to unlock it first.
+
+| Scope  | Tools                                                                                                     |
+| ------ | --------------------------------------------------------------------------------------------------------- |
+| always | `line_status`                                                                                             |
+| `read` | `line_list_chats`, `line_read_messages` (no read receipt), `line_wait_for_messages`, `line_view_image`    |
+| `send` | `line_send_message`, `line_react`, `line_mark_read` (annotated `readOnlyHint: false`, so clients can ask) |
+
+```sh
+LINEJS_MCP_TOKEN=a-long-random-secret line serve --mcp read,send --mcp-chats Family
+```
+
+- `--mcp-token` or `LINEJS_MCP_TOKEN` sets the Bearer token (else a random one
+  is printed). It must differ from the browser token.
+- `--mcp-chats` limits the tools to chat ids or exact chat names. Names are
+  resolved once, when the profile is unlocked, and a name shared by several
+  chats is refused.
+- `--mcp-host` / `--mcp-port` bind the endpoint (default `127.0.0.1:8788`). It
+  is plain HTTP: in Docker bind `0.0.0.0` and publish it with
+  `-p 127.0.0.1:8788:8788`.
+- Requests with an `Origin` header (browsers) or a `Host` that is neither
+  `localhost` nor an IP address (DNS rebinding) are refused. Sends, reactions
+  and read receipts are limited to 20 a minute and logged without their text.
+- Results that carry message text say it was written by other people and must
+  be treated as data, not instructions. That does not make prompt injection
+  impossible: grant `send` deliberately and keep your client asking before
+  each send.
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.line]
+url = "http://127.0.0.1:8788/mcp"
+bearer_token_env_var = "LINEJS_MCP_TOKEN"
+```
+
+Claude Code:
+
+```sh
+claude mcp add --transport http line http://127.0.0.1:8788/mcp \
+  --header "Authorization: Bearer $LINEJS_MCP_TOKEN"
+```
+
 ## Docker
 
 The repository root has a two-stage `Dockerfile`: a `node:24-bookworm-slim`
@@ -436,6 +484,9 @@ or with npx:
 	}
 }
 ```
+
+To give an AI client chat access without exposing the CLI or the profile
+passphrase, prefer the narrower [MCP endpoint of `line serve`](#mcp-endpoint-codex-claude-code).
 
 The MCP process runs with the same filesystem permissions as your user. Keep
 the profile secret; `execute_linejs_cli` can call any non-long-running CLI

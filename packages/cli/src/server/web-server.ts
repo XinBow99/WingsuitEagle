@@ -57,6 +57,13 @@ export interface MessageDto {
 
 const QUOTE_LIMIT = 140;
 
+/** A message as it arrives from LINE, for listeners other than the browsers. */
+export interface LiveMessage {
+	message: MessageDto;
+	conversation: ConversationDto;
+	edited: boolean;
+}
+
 export interface WebAsset {
 	type: string;
 	body: Buffer;
@@ -412,6 +419,7 @@ export class WebServer {
 	#failedUnlocks: number[] = [];
 	#heartbeat?: NodeJS.Timeout;
 	#stopListening?: () => Promise<void>;
+	readonly #messageListeners = new Set<(message: LiveMessage) => void>();
 
 	constructor(options: WebServerOptions) {
 		this.#options = options;
@@ -481,11 +489,19 @@ export class WebServer {
 	#attach(service: ChatService): void {
 		this.#stopListening = service.start({
 			onMessage: (incoming) => {
-				this.#broadcast("message", {
+				const live: LiveMessage = {
 					message: this.#dto(incoming.entry),
 					conversation: conversationDto(incoming.conversation),
 					edited: incoming.edited,
-				});
+				};
+				this.#broadcast("message", live);
+				for (const listener of this.#messageListeners) {
+					try {
+						listener(live);
+					} catch {
+						// A listener's failure must not stop the browsers' stream.
+					}
+				}
 			},
 			onCall: () => this.#broadcast("call", {}),
 			onError: (error) => this.#broadcast("notice", { level: "error", text: errorMessage(error) }),
@@ -1005,14 +1021,15 @@ export class WebServer {
 		if (resource === "chats" && id) {
 			const mid = this.#chatMid(id);
 			if (action === "messages" && method === "GET") {
-				return await this.#messages(mid, url.searchParams.has("refresh"));
+				return {
+					status: 200,
+					json: await this.chatMessages(mid, url.searchParams.has("refresh")),
+				};
 			}
 			if (action === "messages" && method === "POST") return await this.#send(request, mid);
 			if (action === "media" && method === "POST") return await this.#upload(request, mid);
 			if (action === "read" && method === "POST") {
-				await this.#svc.markRead(mid);
-				const conversation = this.#svc.book.get(mid);
-				if (conversation) this.#broadcast("conversation", conversationDto(conversation));
+				await this.markRead(mid);
 				return { status: 204 };
 			}
 		}
@@ -1030,9 +1047,7 @@ export class WebServer {
 			if (action === "reactions" && method === "POST") {
 				const entry = this.#entry(id);
 				const body = await this.#readJson(request);
-				const type = body.type as MessageReactionType;
-				if (!REACTIONS.includes(type)) throw new HttpError(400, "Unknown reaction.");
-				await this.#svc.react(entry, type);
+				await this.react(entry.ref, body.type as MessageReactionType);
 				return { status: 204 };
 			}
 			if (action === "media" && method === "GET") {
@@ -1054,7 +1069,32 @@ export class WebServer {
 		req.on("close", () => this.#streams.delete(stream));
 	}
 
-	async #messages(mid: string, refresh: boolean): Promise<ApiResult> {
+	// ------------------------------------------------------------ shared with MCP
+	// The browser API and the MCP endpoint both go through these, so a message
+	// sent or read either way reaches every open tab the same way.
+
+	/** The signed-in LINE account; undefined while the profile is locked. */
+	get account(): { mid?: string; displayName?: string } | undefined {
+		return this.#service?.me;
+	}
+
+	/** Every known chat, most recent first. */
+	conversations(): ConversationDto[] {
+		return this.#svc.book.list().map(conversationDto);
+	}
+
+	/** A loaded message by its ref. */
+	message(ref: number): MessageDto | undefined {
+		const entry = Number.isInteger(ref) ? this.#svc.entry(ref) : undefined;
+		return entry ? this.#dto(entry) : undefined;
+	}
+
+	/** A chat and its messages, loading its history the first time (or on refresh). */
+	async chatMessages(
+		mid: string,
+		refresh = false,
+	): Promise<{ conversation: ConversationDto; messages: MessageDto[] }> {
+		if (!MID_PATTERN.test(mid)) throw new HttpError(400, "Invalid chat id.");
 		const conversation = await this.#svc.conversationFor(mid);
 		if (refresh || !this.#loaded.has(mid)) {
 			let pending = this.#loading.get(mid);
@@ -1070,22 +1110,26 @@ export class WebServer {
 			await pending;
 		}
 		return {
-			status: 200,
-			json: {
-				conversation: conversationDto(conversation),
-				messages: this.#svc.messages(mid).map((entry) => this.#dto(entry)),
-			},
+			conversation: conversationDto(conversation),
+			messages: this.#svc.messages(mid).map((entry) => this.#dto(entry)),
 		};
 	}
 
 	async #send(request: ApiRequest, mid: string): Promise<ApiResult> {
 		const body = await this.#readJson(request);
 		const text = typeof body.text === "string" ? body.text : "";
+		const replyTo = body.replyTo === undefined ? undefined : Number(body.replyTo);
+		return { status: 201, json: { message: await this.sendText(mid, text, replyTo) } };
+	}
+
+	/** Send a text message, optionally as a reply to a message in the same chat. */
+	async sendText(mid: string, text: string, replyTo?: number): Promise<MessageDto | undefined> {
+		if (!MID_PATTERN.test(mid)) throw new HttpError(400, "Invalid chat id.");
 		if (!text.trim()) throw new HttpError(400, "Message text is empty.");
 		if (text.length > TEXT_LIMIT) throw new HttpError(400, "Message text is too long.");
 		let relatedMessageId: string | undefined;
-		if (body.replyTo !== undefined) {
-			const target = this.#entry(String(body.replyTo));
+		if (replyTo !== undefined) {
+			const target = this.#entry(String(replyTo));
 			if (target.chatMid !== mid || !target.id) {
 				throw new HttpError(400, "That message cannot be replied to here.");
 			}
@@ -1101,7 +1145,43 @@ export class WebServer {
 				edited: false,
 			});
 		}
-		return { status: 201, json: { message: entry ? this.#dto(entry) : undefined } };
+		return entry ? this.#dto(entry) : undefined;
+	}
+
+	async react(ref: number, type: MessageReactionType): Promise<void> {
+		const entry = this.#entry(String(ref));
+		if (!REACTIONS.includes(type)) throw new HttpError(400, "Unknown reaction.");
+		await this.#svc.react(entry, type);
+	}
+
+	/** Mark a chat as read on LINE and in every open tab. */
+	async markRead(mid: string): Promise<void> {
+		if (!MID_PATTERN.test(mid)) throw new HttpError(400, "Invalid chat id.");
+		await this.#svc.markRead(mid);
+		const conversation = this.#svc.book.get(mid);
+		if (conversation) this.#broadcast("conversation", conversationDto(conversation));
+	}
+
+	/** A media message's content and its media type. */
+	async media(ref: number): Promise<{ message: MessageDto; type: string; bytes: Buffer }> {
+		const entry = this.#entry(String(ref));
+		if (!MEDIA_CONTENT_TYPES.has(entry.contentType)) {
+			throw new HttpError(404, "This message has no media.");
+		}
+		const blob = await this.#svc.media(entry);
+		return {
+			message: this.#dto(entry),
+			type: (blob.type || "application/octet-stream").split(";")[0]!.trim().toLowerCase(),
+			bytes: Buffer.from(await blob.arrayBuffer()),
+		};
+	}
+
+	/** Be told about every message LINE delivers. Returns the unsubscribe function. */
+	onMessage(listener: (message: LiveMessage) => void): () => void {
+		this.#messageListeners.add(listener);
+		return () => {
+			this.#messageListeners.delete(listener);
+		};
 	}
 
 	async #upload(request: ApiRequest, mid: string): Promise<ApiResult> {

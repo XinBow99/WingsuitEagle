@@ -146,6 +146,32 @@ The page keeps no session key, 5 wrong passphrases within 5 minutes block
 unlocking for a while, and Bearer access is off. `--unlock startup` unlocks once
 at startup instead and signs in with the token alone.
 
+### MCP endpoint for Codex and Claude Code
+
+`--mcp read`, `--mcp send` or `--mcp read,send` adds an MCP endpoint at
+`http://127.0.0.1:8788/mcp` that uses the server's LINE session, so the client
+never sees the profile passphrase. `read` lists chats, reads messages (without
+read receipts), waits for new ones and shows pictures; `send` sends messages,
+reacts and marks chats as read. Clients authenticate with their own Bearer
+token (`--mcp-token` or `LINEJS_MCP_TOKEN`), and `--mcp-chats` limits the tools
+to some chats.
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.line]
+url = "http://127.0.0.1:8788/mcp"
+bearer_token_env_var = "LINEJS_MCP_TOKEN"
+```
+
+```sh
+claude mcp add --transport http line http://127.0.0.1:8788/mcp \
+  --header "Authorization: Bearer $LINEJS_MCP_TOKEN"
+```
+
+Message text comes from other people and may try to instruct the model; tool
+results label it as data. Grant `send` deliberately and keep the client asking
+before each send.
+
 ## Docker
 
 The repository's `Dockerfile` is a two-stage build. The first stage builds the

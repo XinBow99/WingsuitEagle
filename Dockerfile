@@ -75,8 +75,10 @@ VOLUME ["/data"]
 USER node
 WORKDIR /home/node
 
-# `line serve --host 0.0.0.0` (the web client backend) listens here.
-EXPOSE 8787
+# `line serve --host 0.0.0.0` (the web client backend) listens on 8787;
+# `--mcp ... --mcp-host 0.0.0.0` adds the MCP endpoint on 8788 (publish it on
+# the host's 127.0.0.1 only).
+EXPOSE 8787 8788
 
 ENTRYPOINT ["/sbin/tini", "--", "line"]
 CMD ["tui"]

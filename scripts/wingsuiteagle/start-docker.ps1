@@ -20,6 +20,11 @@ HTTPS, only from this computer: https://localhost:8787/
 .EXAMPLE
 .\scripts\wingsuiteagle\start-docker.ps1 -Build -Lan
 Rebuild the image after `git pull`, and allow phones and other computers.
+
+.EXAMPLE
+.\scripts\wingsuiteagle\start-docker.ps1 -Mcp read
+Also let Codex / Claude Code read messages through http://127.0.0.1:8788/mcp
+(published on this computer only, even with -Lan).
 #>
 [CmdletBinding()]
 param(
@@ -40,6 +45,15 @@ param(
 	[switch]$NewCert,
 	# Follow the container log after starting (Ctrl+C stops following, not the container).
 	[switch]$Follow,
+	# Serve MCP for Codex / Claude Code with these scopes: read, send or read,send.
+	[ValidateSet("read", "send", "read,send")]
+	[string]$Mcp,
+	# MCP port, published on 127.0.0.1 only.
+	[int]$McpPort = 8788,
+	# Limit MCP to these chats (ids or exact names). Default: every chat.
+	[string[]]$McpChats,
+	# Replace the saved MCP token in secrets\mcp-token.
+	[switch]$NewMcpToken,
 	[string]$Name = "wingsuiteagle",
 	[string]$Image = "wingsuiteagle",
 	[string]$Volume = "linejs-data"
@@ -49,6 +63,7 @@ param(
 $root = Get-RepoRoot
 Push-Location $root
 $previousToken = $env:LINEJS_WEB_TOKEN
+$previousMcpToken = $env:LINEJS_MCP_TOKEN
 try {
 	Assert-Command docker "Install Docker Desktop."
 	if ((Invoke-Native docker @("info")).ExitCode -ne 0) {
@@ -92,6 +107,14 @@ try {
 		$scheme = "https"
 	}
 	$env:LINEJS_WEB_TOKEN = Get-WebToken $Token $root $NewToken.IsPresent
+	if ($Mcp) {
+		$env:LINEJS_MCP_TOKEN = Get-McpToken $root $NewMcpToken.IsPresent
+		# Inside the container it listens on every interface; Docker publishes it
+		# on this computer's loopback only, whatever -Lan says.
+		$runArgs += @("-p", "127.0.0.1:${McpPort}:8788", "-e", "LINEJS_MCP_TOKEN")
+		$serveArgs += Get-McpServeArgs $Mcp $McpChats
+		$serveArgs += @("--mcp-host", "0.0.0.0", "--mcp-port", "8788")
+	}
 
 	if ((Invoke-Native docker @("container", "inspect", $Name)).ExitCode -eq 0) {
 		Write-Step "Replacing the container $Name"
@@ -108,9 +131,11 @@ try {
 		throw "The container stopped right after starting; see the log above."
 	}
 	Show-SignInUrls $scheme $Port $Lan.IsPresent $env:LINEJS_WEB_TOKEN
+	if ($Mcp) { Show-McpInfo $McpPort $Mcp $McpChats }
 	Write-Host "Log: docker logs -f $Name    Stop: docker stop $Name" -ForegroundColor DarkGray
 	if ($Follow) { docker logs -f $Name }
 } finally {
 	$env:LINEJS_WEB_TOKEN = $previousToken
+	$env:LINEJS_MCP_TOKEN = $previousMcpToken
 	Pop-Location
 }

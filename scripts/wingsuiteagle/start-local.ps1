@@ -19,6 +19,11 @@ HTTPS, only from this computer: https://localhost:8787/
 .EXAMPLE
 .\scripts\wingsuiteagle\start-local.ps1 -Lan
 HTTPS, also from phones and other computers (LAN, Tailscale).
+
+.EXAMPLE
+.\scripts\wingsuiteagle\start-local.ps1 -Mcp read,send -McpChats Family
+Also let Codex / Claude Code read and send messages in the chat Family
+through http://127.0.0.1:8788/mcp (token in secrets\mcp-token).
 #>
 [CmdletBinding()]
 param(
@@ -34,13 +39,23 @@ param(
 	# Replace the saved token in secrets\web-token.
 	[switch]$NewToken,
 	# Make a new certificate, e.g. after this computer's IP address changed.
-	[switch]$NewCert
+	[switch]$NewCert,
+	# Serve MCP for Codex / Claude Code with these scopes: read, send or read,send.
+	[ValidateSet("read", "send", "read,send")]
+	[string]$Mcp,
+	# MCP port; always bound to 127.0.0.1.
+	[int]$McpPort = 8788,
+	# Limit MCP to these chats (ids or exact names). Default: every chat.
+	[string[]]$McpChats,
+	# Replace the saved MCP token in secrets\mcp-token.
+	[switch]$NewMcpToken
 )
 
 . (Join-Path $PSScriptRoot "common.ps1")
 $root = Get-RepoRoot
 Push-Location $root
 $previousToken = $env:LINEJS_WEB_TOKEN
+$previousMcpToken = $env:LINEJS_MCP_TOKEN
 try {
 	Assert-Command node "Install Node.js 22.18+, 24.11+ or 26+ (for example: nvm use 26.14.0)."
 	Assert-Command pnpm "Install it with: npm i -g pnpm@12"
@@ -80,11 +95,18 @@ try {
 	# Passed through the environment, not the command line, so it does not show
 	# up in the process list.
 	$env:LINEJS_WEB_TOKEN = Get-WebToken $Token $root $NewToken.IsPresent
+	if ($Mcp) {
+		$env:LINEJS_MCP_TOKEN = Get-McpToken $root $NewMcpToken.IsPresent
+		$serveArgs += Get-McpServeArgs $Mcp $McpChats
+		$serveArgs += @("--mcp-port", "$McpPort", "--mcp-host", "127.0.0.1")
+	}
 	Show-SignInUrls $scheme $Port $Lan.IsPresent $env:LINEJS_WEB_TOKEN
+	if ($Mcp) { Show-McpInfo $McpPort $Mcp $McpChats }
 	Write-Step "Starting the backend; stop it with Ctrl+C"
 	pnpm @serveArgs
 	exit $LASTEXITCODE
 } finally {
 	$env:LINEJS_WEB_TOKEN = $previousToken
+	$env:LINEJS_MCP_TOKEN = $previousMcpToken
 	Pop-Location
 }
