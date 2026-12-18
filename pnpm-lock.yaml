@@ -219,13 +219,13 @@ importers:
     dependencies:
       '@evex-dev/linejs':
         specifier: ^3.6.7
-        version: link:../linejs
+        version: 3.6.14
       '@evex-dev/linejs-types':
         specifier: ^3.6.7
-        version: link:../types
+        version: 3.6.14
       '@highlightjs/cdn-assets':
-        specifier: ^11.12.0
-        version: 11.12.0
+        specifier: ^11.13.0
+        version: 11.13.0
       katex:
         specifier: ^0.19.1
         version: 0.19.1
@@ -247,7 +247,7 @@ importers:
     dependencies:
       '@evex-dev/linejs-types':
         specifier: ^3.6.13
-        version: link:../types
+        version: 3.6.14
       '@noble/ciphers':
         specifier: ^2.2.0
         version: 2.4.0
@@ -729,6 +729,14 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@evex-dev/linejs-types@3.6.14':
+    resolution: {integrity: sha512-b6HnHSDp7fHpCFHJJTkbpZ/mk1bm4SC73MyuayH2zJU2LTIGfCeZfu9nJzUjIezdWPZ9931bVV3a829PUOqZLA==}
+    engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
+
+  '@evex-dev/linejs@3.6.14':
+    resolution: {integrity: sha512-wnfR4BFT5BzV79IoFWnDSsSodAKWlbybZBlI4dJwQl+X/YFkIWFJUuF5PGzCum1cAtk+Cg1du8Ac/8SnBuAlCA==}
+    engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
+
   '@exodus/bytes@1.16.0':
     resolution: {integrity: sha512-IcpW84uEn3N7ETtNZMlxKhfl6Pec8rUNGOTBtWbK1FKhJxIFAptZyVrvVRVBimAJxJCgc3PxepxkdWWG4DVzfA==}
     engines: {node: ^20.19.0 || ^22.12.0 || >=24.0.0}
@@ -738,9 +746,9 @@ packages:
       '@noble/hashes':
         optional: true
 
-  '@highlightjs/cdn-assets@11.12.0':
-    resolution: {integrity: sha512-KvOKXODaiFmId9xaq3xc5xCL66wVLUuOngDbO9B/kewbFTqdGbn2nJxNhN3H5R1cgDTVj6R8vH0zgiNDEGjpDw==}
-    engines: {node: '>=12.0.0'}
+  '@highlightjs/cdn-assets@11.13.0':
+    resolution: {integrity: sha512-MLjGCvvXhQmBPuCFA0UWl7FGwL8mAsHASG6XJ2PdEq2ZGy/bVwEZRejnUIWzvfbtxUFR0ULNYU0jaw6pHjYJPg==}
+    engines: {node: '>=20.0.0'}
 
   '@iconify-json/simple-icons@1.2.101':
     resolution: {integrity: sha512-MXJkMZDancJ/9I+Bgdthi9kXvn3AwWStxoTHwEPwAFQ9kMLBASO1BSstg52fNtjXeizm1Wi91R+QnWxNGkWHPQ==}
@@ -2278,6 +2286,10 @@ packages:
     resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
     engines: {node: '>=20.18.1'}
 
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
+    engines: {node: '>=20.18.1'}
+
   undici@8.13.1:
     resolution: {integrity: sha512-Kt7EaPjh0s93lJH/PmW3d5rhkcpUa6fS3jqZ7+YGxNd9L7Xy/i827xe4C2uhhq+pJebM4tQOl5AgHmW11G5Skg==}
     engines: {node: '>=22.19.0'}
@@ -2826,9 +2838,33 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
+  '@evex-dev/linejs-types@3.6.14':
+    optionalDependencies:
+      '@types/node': 24.19.4
+
+  '@evex-dev/linejs@3.6.14':
+    dependencies:
+      '@evex-dev/linejs-types': 3.6.14
+      '@noble/ciphers': 2.4.0
+      '@types/crypto-js': 4.2.2
+      '@types/thrift': 0.10.17
+      crypto-js: 4.2.0
+      curve25519-js: 0.0.4
+      node-bignumber: 1.2.2
+      node-int64: 0.4.0
+      opusscript: 0.1.1
+      thrift: 0.25.0
+      tweetnacl: 1.0.3
+      undici: 7.30.5
+    optionalDependencies:
+      '@types/node': 24.19.4
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
+
   '@exodus/bytes@1.16.0': {}
 
-  '@highlightjs/cdn-assets@11.12.0': {}
+  '@highlightjs/cdn-assets@11.13.0': {}
 
   '@iconify-json/simple-icons@1.2.101':
     dependencies:
@@ -4139,6 +4175,8 @@ snapshots:
   undici-types@7.24.6: {}
 
   undici@7.30.2: {}
+
+  undici@7.30.5: {}
 
   undici@8.13.1: {}
 
